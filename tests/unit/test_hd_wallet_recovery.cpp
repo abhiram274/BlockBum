@@ -25,7 +25,6 @@ using namespace blockbum::core;
 using namespace blockbum::consensus;
 using namespace blockbum::crypto;
 using namespace blockbum::ledger;
-using namespace blockbum::economics;
 using namespace blockbum::storage;
 
 // ============================================================================
@@ -33,15 +32,15 @@ using namespace blockbum::storage;
 // ============================================================================
 TEST(HDWalletRecoveryTest, Bip39VectorsValidationAndGeneration) {
     // Canonical 2048-word list check
-    EXPECT_EQ(BIP39_ENGLISH_WORDLIST.size(), 2048U);
-    EXPECT_STREQ(BIP39_ENGLISH_WORDLIST[0], "abandon");
-    EXPECT_STREQ(BIP39_ENGLISH_WORDLIST[2047], "zoo");
+    EXPECT_EQ(BIP39_ENGLISH_WORDS.size(), 2048U);
+    EXPECT_EQ(BIP39_ENGLISH_WORDS[0], "abandon");
+    EXPECT_EQ(BIP39_ENGLISH_WORDS[2047], "zoo");
 
     // 1. 128-bit all-zeros entropy -> 12-word canonical phrase
     std::vector<uint8_t> z16(16, 0x00);
     std::string m12 = Bip39::entropy_to_mnemonic(z16);
     EXPECT_EQ(m12, "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about");
-    EXPECT_TRUE(Bip39::validate_mnemonic(m12).valid);
+    EXPECT_TRUE(Bip39::validate_mnemonic(m12).is_valid);
     EXPECT_EQ(Bip39::mnemonic_to_entropy(m12), z16);
 
     // 2. BIP-39 Seed with empty passphrase & "TREZOR" passphrase
@@ -59,14 +58,14 @@ TEST(HDWalletRecoveryTest, Bip39VectorsValidationAndGeneration) {
     std::vector<uint8_t> z32(32, 0x00);
     std::string m24_zero = Bip39::entropy_to_mnemonic(z32);
     EXPECT_EQ(Bip39::validate_mnemonic(m24_zero).word_count, 24U);
-    EXPECT_TRUE(Bip39::validate_mnemonic(m24_zero).valid);
+    EXPECT_TRUE(Bip39::validate_mnemonic(m24_zero).is_valid);
     EXPECT_EQ(Bip39::mnemonic_to_entropy(m24_zero), z32);
 
     // 4. Canonical BIP-39 24-word vector + "TREZOR" passphrase
     const std::string m24_vec =
         "all hour make first leader extend hole alien behind guard gospel lava "
         "path output census museum junior mass reopen famous sing advance salt reform";
-    EXPECT_TRUE(Bip39::validate_mnemonic(m24_vec).valid);
+    EXPECT_TRUE(Bip39::validate_mnemonic(m24_vec).is_valid);
     auto seed24_trezor = Bip39::mnemonic_to_seed(m24_vec, "TREZOR");
     EXPECT_EQ(to_hex(seed24_trezor),
               "26e975ec644423f4a4c4f4215ef09b4bd7ef924e85d1d17c4cf3f136c2863cf6"
@@ -76,28 +75,28 @@ TEST(HDWalletRecoveryTest, Bip39VectorsValidationAndGeneration) {
     std::string rand12_a = Bip39::generate_mnemonic(12);
     std::string rand12_b = Bip39::generate_mnemonic(12);
     EXPECT_NE(rand12_a, rand12_b);
-    EXPECT_TRUE(Bip39::validate_mnemonic(rand12_a).valid);
+    EXPECT_TRUE(Bip39::validate_mnemonic(rand12_a).is_valid);
     EXPECT_EQ(Bip39::validate_mnemonic(rand12_a).word_count, 12U);
 
     std::string rand24 = Bip39::generate_mnemonic(24);
-    EXPECT_TRUE(Bip39::validate_mnemonic(rand24).valid);
+    EXPECT_TRUE(Bip39::validate_mnemonic(rand24).is_valid);
     EXPECT_EQ(Bip39::validate_mnemonic(rand24).word_count, 24U);
 
     // 6. Normalization of extra spaces and uppercase characters
     EXPECT_TRUE(Bip39::validate_mnemonic(
-        "  ABANDON  abandon\tAbandon abandon abandon abandon abandon abandon abandon abandon abandon   ABOUT  ").valid);
+        "  ABANDON  abandon\tAbandon abandon abandon abandon abandon abandon abandon abandon abandon   ABOUT  ").is_valid);
 
     // 7. Reject corrupted checksum, unknown words, and invalid word counts
     auto bad_cs = Bip39::validate_mnemonic(
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon");
-    EXPECT_FALSE(bad_cs.valid);
+    EXPECT_FALSE(bad_cs.is_valid);
 
     auto bad_word = Bip39::validate_mnemonic(
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon notaword");
-    EXPECT_FALSE(bad_word.valid);
+    EXPECT_FALSE(bad_word.is_valid);
 
     auto bad_len = Bip39::validate_mnemonic("abandon abandon abandon abandon abandon about");
-    EXPECT_FALSE(bad_len.valid);
+    EXPECT_FALSE(bad_len.is_valid);
 }
 
 // ============================================================================
@@ -191,7 +190,7 @@ TEST(HDWalletRecoveryTest, EndToEndFreshInstallWalletRecoveryAndSigning) {
 
     // Step 1-4: Create wallet, receive & send BUM across derived addresses & accounts, back up mnemonic
     {
-        HDWallet orig_wallet = HDWallet::create_new(24, passphrase, &backed_up_mnemonic);
+        HDWallet orig_wallet = HDWallet::create_new(24, passphrase, backed_up_mnemonic);
         ASSERT_EQ(Bip39::validate_mnemonic(backed_up_mnemonic).word_count, 24U);
 
         orig_acc0_idx0 = orig_wallet.derive_address(0, 0, 0).address;

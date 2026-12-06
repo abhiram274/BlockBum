@@ -4,6 +4,7 @@
 #include "blockbum/network/wire_protocol.hpp"
 #include "blockbum/network/peer_book.hpp"
 #include "blockbum/core/blockchain.hpp"
+#include "blockbum/core/consensus.hpp"
 #include <functional>
 #include <memory>
 #include <unordered_set>

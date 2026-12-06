@@ -29,7 +29,6 @@ using namespace blockbum::core;
 using namespace blockbum::consensus;
 using namespace blockbum::crypto;
 using namespace blockbum::ledger;
-using namespace blockbum::economics;
 using namespace blockbum::network;
 using namespace blockbum::rpc;
 
@@ -470,14 +469,15 @@ TEST(BlockProductionTest, AutomaticSelectionDependenciesAndBlockLimits) {
     ASSERT_EQ(tiny_res.block_template.block.transactions.size(), 2U);
     EXPECT_EQ(tiny_res.block_template.block.transactions[1].tx_id, tx_c0.tx_id);
 
-    // Enforce max_block_size_bytes limit
+    // Enforce max_block_size_bytes limit (fits coinbase + 1 user tx, rejects 2nd tx)
     BlockAssemblyOptions byte_limited = opts;
-    byte_limited.max_block_size_bytes = 600; // Too small for coinbase + 2 txs, fits coinbase + 1 tx or coinbase only
+    byte_limited.max_block_size_bytes = 680;
     byte_limited.timestamp = 1700000300;
     auto bl_res = assembler.create_block_template(chain, ledger, m2, crypto, byte_limited);
     ASSERT_TRUE(bl_res.success);
-    EXPECT_LE(bl_res.block_template.total_block_bytes, 600U);
-    EXPECT_TRUE(bl_res.block_template.verify_internal_consistency(600U));
+    EXPECT_EQ(bl_res.block_template.block.transactions.size(), 2U);
+    EXPECT_LE(bl_res.block_template.total_block_bytes, 680U);
+    EXPECT_TRUE(bl_res.block_template.verify_internal_consistency(680U));
 }
 
 // ============================================================================
@@ -729,7 +729,7 @@ TEST(BlockProductionTest, IndependentValidationAndInvalidBlockRejection) {
     EXPECT_EQ(ledger->get_nonce(alice.address), 1ULL);
     EXPECT_EQ(ledger->get_balance(bob.address), 100'000ULL);
     EXPECT_EQ(ledger->get_balance(miner.address), INITIAL_BLOCK_REWARD + 8'000ULL);
-    EXPECT_EQ(ledger->get_balance(TREASURY_ADDRESS), 2'000ULL);
+    EXPECT_EQ(ledger->get_balance(economics::COMMUNITY_TREASURY_ADDRESS), 2'000ULL);
     EXPECT_TRUE(ledger->verify_state_invariants());
 
     // Duplicate block rejected idempotently without altering balances
