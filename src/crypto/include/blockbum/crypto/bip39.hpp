@@ -159,7 +159,8 @@ public:
     [[nodiscard]] static std::vector<std::string> split_words(std::string_view mnemonic) {
         std::vector<std::string> words;
         std::string current;
-        for (unsigned char ch : mnemonic) {
+        for (char raw_ch : mnemonic) {
+            unsigned char ch = static_cast<unsigned char>(raw_ch);
             if (std::isspace(ch)) {
                 if (!current.empty()) {
                     words.push_back(std::move(current));

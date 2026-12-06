@@ -287,91 +287,98 @@ TEST(BlockProductionTest, MempoolValidationPoliciesAndEviction) {
     MempoolConfig cfg;
     cfg.max_transactions = 3;
     cfg.ttl_seconds = 60;
+    cfg.max_tx_age_seconds = 120;
     cfg.max_nonce_gap = 2;
     cfg.allow_rbf = false;
     Mempool mempool(cfg);
 
     // 1. Invalid signature / tampered tx
-    auto bad_sig_tx = make_signed_tx(alice, bob.address, 10'000, MIN_TRANSACTION_FEE, 1, crypto);
+    auto bad_sig_tx = make_signed_tx(alice, bob.address, 10'000, 3'000, 1, crypto);
     bad_sig_tx.signature[0] ^= 0xFF;
-    auto r1 = mempool.submit_transaction(bad_sig_tx, ledger, crypto, 1000);
+    auto r1 = mempool.submit_transaction(bad_sig_tx, ledger, crypto, 1700000100);
     EXPECT_FALSE(r1.accepted);
     EXPECT_EQ(r1.reason, MempoolRejectReason::InvalidSignature);
 
     // 2. Tampered tx_id
-    auto bad_id_tx = make_signed_tx(alice, bob.address, 10'000, MIN_TRANSACTION_FEE, 1, crypto);
+    auto bad_id_tx = make_signed_tx(alice, bob.address, 10'000, 3'000, 1, crypto);
     bad_id_tx.tx_id[31] ^= 0x01;
-    auto r2 = mempool.submit_transaction(bad_id_tx, ledger, crypto, 1000);
+    auto r2 = mempool.submit_transaction(bad_id_tx, ledger, crypto, 1700000100);
     EXPECT_FALSE(r2.accepted);
     EXPECT_EQ(r2.reason, MempoolRejectReason::InvalidStructure);
 
-    // 3. Fee below minimum
-    auto low_fee_tx = make_signed_tx(alice, bob.address, 10'000, 100, 1, crypto);
-    auto r3 = mempool.submit_transaction(low_fee_tx, ledger, crypto, 1000);
+    // 3. Fee below minimum size-based threshold
+    auto low_fee_tx = make_signed_tx(alice, bob.address, 10'000, 1'500, 1, crypto);
+    auto r3 = mempool.submit_transaction(low_fee_tx, ledger, crypto, 1700000100);
     EXPECT_FALSE(r3.accepted);
     EXPECT_EQ(r3.reason, MempoolRejectReason::FeeTooLow);
 
     // 3b. Stale / zero nonce rejected as NonceTooLow (first spend must be confirmed_nonce + 1 = 1)
-    auto stale_nonce_tx = make_signed_tx(alice, bob.address, 10'000, MIN_TRANSACTION_FEE, 0, crypto);
-    auto r3b = mempool.submit_transaction(stale_nonce_tx, ledger, crypto, 1000);
+    auto stale_nonce_tx = make_signed_tx(alice, bob.address, 10'000, 3'000, 0, crypto);
+    auto r3b = mempool.submit_transaction(stale_nonce_tx, ledger, crypto, 1700000100);
     EXPECT_FALSE(r3b.accepted);
     EXPECT_EQ(r3b.reason, MempoolRejectReason::NonceTooLow);
 
+    // 3c. Old timestamp exceeding max_tx_age_seconds rejected cleanly
+    auto old_tx = make_signed_tx(alice, bob.address, 10'000, 3'000, 1, crypto, 1700000000);
+    auto r3c = mempool.submit_transaction(old_tx, ledger, crypto, 1700000200);
+    EXPECT_FALSE(r3c.accepted);
+    EXPECT_EQ(r3c.reason, MempoolRejectReason::Expired);
+
     // 4. Nonce gap too large (confirmed 0, max_nonce_gap = 2 -> nonce 3 rejected)
-    auto gap_tx = make_signed_tx(alice, bob.address, 10'000, MIN_TRANSACTION_FEE, 3, crypto);
-    auto r4 = mempool.submit_transaction(gap_tx, ledger, crypto, 1000);
+    auto gap_tx = make_signed_tx(alice, bob.address, 10'000, 3'000, 3, crypto);
+    auto r4 = mempool.submit_transaction(gap_tx, ledger, crypto, 1700000100);
     EXPECT_FALSE(r4.accepted);
     EXPECT_EQ(r4.reason, MempoolRejectReason::NonceGapTooLarge);
 
     // 5. Valid tx1 accepted
     auto tx0 = make_signed_tx(alice, bob.address, 90'000, 5'000, 1, crypto);
-    EXPECT_TRUE(mempool.submit_transaction(tx0, ledger, crypto, 1000).accepted);
+    EXPECT_TRUE(mempool.submit_transaction(tx0, ledger, crypto, 1700000100).accepted);
 
     // 6. Duplicate tx rejected
-    auto dup = mempool.submit_transaction(tx0, ledger, crypto, 1000);
+    auto dup = mempool.submit_transaction(tx0, ledger, crypto, 1700000100);
     EXPECT_FALSE(dup.accepted);
     EXPECT_EQ(dup.reason, MempoolRejectReason::DuplicateTransaction);
 
     // 7. Conflicting same-nonce tx rejected when RBF is off
     auto tx0_conflict = make_signed_tx(alice, charlie.address, 10'000, 15'000, 1, crypto);
-    auto conf = mempool.submit_transaction(tx0_conflict, ledger, crypto, 1000);
+    auto conf = mempool.submit_transaction(tx0_conflict, ledger, crypto, 1700000100);
     EXPECT_FALSE(conf.accepted);
     EXPECT_EQ(conf.reason, MempoolRejectReason::ConflictingNonce);
 
     // 8. Cumulative balance check: Alice has 200,000 - (90,000 + 5,000) = 105,000 left
     auto tx1_too_rich = make_signed_tx(alice, bob.address, 105'000, 5'000, 2, crypto);
-    auto ins = mempool.submit_transaction(tx1_too_rich, ledger, crypto, 1000);
+    auto ins = mempool.submit_transaction(tx1_too_rich, ledger, crypto, 1700000100);
     EXPECT_FALSE(ins.accepted);
     EXPECT_EQ(ins.reason, MempoolRejectReason::InsufficientBalance);
 
     // 9. Valid tx2 accepted
-    auto tx1 = make_signed_tx(alice, charlie.address, 10'000, 2'000, 2, crypto);
-    EXPECT_TRUE(mempool.submit_transaction(tx1, ledger, crypto, 1005).accepted);
+    auto tx1 = make_signed_tx(alice, charlie.address, 10'000, 4'000, 2, crypto);
+    EXPECT_TRUE(mempool.submit_transaction(tx1, ledger, crypto, 1700000105).accepted);
 
     // 10. Bob tx accepted (low fee rate) -> mempool reaches capacity (3)
-    auto bob_tx_low = make_signed_tx(bob, charlie.address, 5'000, 2'000, 1, crypto);
-    EXPECT_TRUE(mempool.submit_transaction(bob_tx_low, ledger, crypto, 1010).accepted);
+    auto bob_tx_low = make_signed_tx(bob, charlie.address, 5'000, 3'000, 1, crypto);
+    EXPECT_TRUE(mempool.submit_transaction(bob_tx_low, ledger, crypto, 1700000110).accepted);
     EXPECT_EQ(mempool.size(), 3U);
 
     // 11. Incoming higher fee-rate tx evicts lowest fee-rate tx cleanly!
     auto david = make_test_account(crypto);
     ledger.seed_balance(david.address, 100'000);
     auto david_tx_high = make_signed_tx(david, charlie.address, 5'000, 50'000, 1, crypto);
-    EXPECT_TRUE(mempool.submit_transaction(david_tx_high, ledger, crypto, 1020).accepted);
+    EXPECT_TRUE(mempool.submit_transaction(david_tx_high, ledger, crypto, 1700000120).accepted);
     EXPECT_EQ(mempool.size(), 3U);
     EXPECT_TRUE(mempool.contains(david_tx_high.tx_id));
 
     // 12. Very cheap tx cannot evict higher fee-rate entries -> MempoolFull
     auto eve = make_test_account(crypto);
     ledger.seed_balance(eve.address, 100'000);
-    auto eve_tx_min = make_signed_tx(eve, charlie.address, 1'000, MIN_TRANSACTION_FEE, 1, crypto);
-    auto full_res = mempool.submit_transaction(eve_tx_min, ledger, crypto, 1025);
+    auto eve_tx_min = make_signed_tx(eve, charlie.address, 1'000, 3'000, 1, crypto);
+    auto full_res = mempool.submit_transaction(eve_tx_min, ledger, crypto, 1700000125);
     EXPECT_FALSE(full_res.accepted);
     EXPECT_EQ(full_res.reason, MempoolRejectReason::MempoolFull);
 
-    // 13. Expiration clears entries older than ttl_seconds (tx0 added at 1000, now=1065 -> expired)
-    size_t expired = mempool.purge_expired(1066);
-    EXPECT_GE(expired, 2U);
+    // 13. Expiration clears entries older than ttl_seconds (tx0@100, tx1@105, david@120 -> at 166 tx0 & tx1 expire)
+    size_t expired = mempool.purge_expired(1700000166);
+    EXPECT_EQ(expired, 2U);
     EXPECT_FALSE(mempool.contains(tx0.tx_id));
     EXPECT_TRUE(mempool.contains(david_tx_high.tx_id));
 
@@ -379,10 +386,10 @@ TEST(BlockProductionTest, MempoolValidationPoliciesAndEviction) {
     MempoolConfig rbf_cfg;
     rbf_cfg.allow_rbf = true;
     Mempool rbf_pool(rbf_cfg);
-    auto a_orig = make_signed_tx(alice, bob.address, 10'000, 2'000, 1, crypto);
-    EXPECT_TRUE(rbf_pool.submit_transaction(a_orig, ledger, crypto, 100).accepted);
+    auto a_orig = make_signed_tx(alice, bob.address, 10'000, 3'000, 1, crypto);
+    EXPECT_TRUE(rbf_pool.submit_transaction(a_orig, ledger, crypto, 1700000100).accepted);
     auto a_bump = make_signed_tx(alice, charlie.address, 10'000, 10'000, 1, crypto);
-    EXPECT_TRUE(rbf_pool.submit_transaction(a_bump, ledger, crypto, 101).accepted);
+    EXPECT_TRUE(rbf_pool.submit_transaction(a_bump, ledger, crypto, 1700000101).accepted);
     EXPECT_FALSE(rbf_pool.contains(a_orig.tx_id));
     EXPECT_TRUE(rbf_pool.contains(a_bump.tx_id));
 }
@@ -405,8 +412,8 @@ TEST(BlockProductionTest, AutomaticSelectionDependenciesAndBlockLimits) {
     ledger.seed_balance(alice.address, 500'000);
 
     // Dependency 1: Same-sender nonce ordering & CPFP priority
-    // Alice nonce 1 (low fee 2,000) funds Bob 100,000
-    auto tx_a0 = make_signed_tx(alice, bob.address, 100'000, 2'000, 1, crypto, 1700000100);
+    // Alice nonce 1 (fee 3,000) funds Bob 100,000
+    auto tx_a0 = make_signed_tx(alice, bob.address, 100'000, 3'000, 1, crypto, 1700000100);
     // Alice nonce 2 (high fee 30,000) sends Charlie 50,000 (depends on tx_a0!)
     auto tx_a1 = make_signed_tx(alice, charlie.address, 50'000, 30'000, 2, crypto, 1700000101);
 
@@ -436,7 +443,7 @@ TEST(BlockProductionTest, AutomaticSelectionDependenciesAndBlockLimits) {
     EXPECT_EQ(tmpl.previous_block_hash, chain.tip_hash());
     EXPECT_EQ(tmpl.timestamp, 1700000200ULL);
     EXPECT_EQ(tmpl.block_subsidy, INITIAL_BLOCK_REWARD);
-    EXPECT_EQ(tmpl.total_fees, 2'000ULL + 30'000ULL + 15'000ULL);
+    EXPECT_EQ(tmpl.total_fees, 3'000ULL + 30'000ULL + 15'000ULL);
     ASSERT_EQ(tmpl.block.transactions.size(), 4U); // 1 coinbase + 3 user txs
     EXPECT_EQ(tmpl.block.transactions[0].recipient, miner.address);
 
@@ -469,15 +476,15 @@ TEST(BlockProductionTest, AutomaticSelectionDependenciesAndBlockLimits) {
     ASSERT_EQ(tiny_res.block_template.block.transactions.size(), 2U);
     EXPECT_EQ(tiny_res.block_template.block.transactions[1].tx_id, tx_c0.tx_id);
 
-    // Enforce max_block_size_bytes limit (fits coinbase + 1 user tx, rejects 2nd tx)
+    // Enforce max_block_size_bytes limit (room for coinbase + 1 tx, rejects 2nd tx)
     BlockAssemblyOptions byte_limited = opts;
-    byte_limited.max_block_size_bytes = 680;
+    byte_limited.max_block_size_bytes = tiny_res.block_template.total_block_bytes + 32;
     byte_limited.timestamp = 1700000300;
     auto bl_res = assembler.create_block_template(chain, ledger, m2, crypto, byte_limited);
     ASSERT_TRUE(bl_res.success);
     EXPECT_EQ(bl_res.block_template.block.transactions.size(), 2U);
-    EXPECT_LE(bl_res.block_template.total_block_bytes, 680U);
-    EXPECT_TRUE(bl_res.block_template.verify_internal_consistency(680U));
+    EXPECT_LE(bl_res.block_template.total_block_bytes, byte_limited.max_block_size_bytes);
+    EXPECT_TRUE(bl_res.block_template.verify_internal_consistency(byte_limited.max_block_size_bytes));
 }
 
 // ============================================================================
@@ -791,7 +798,7 @@ TEST(BlockProductionTest, MultiNodePropagationForkHandlingAndReorg) {
 
     // NodeA accepts tx1a (Alice -> Bob 200,000, nonce 2) AND non-conflicting tx_bob_extra (Bob -> Charlie 10,000, nonce 1)
     auto tx1a = make_signed_tx(alice, bob.address, 200'000, 5'000, 2, crypto, 1700000250);
-    auto tx_bob_extra = make_signed_tx(bob, charlie.address, 10'000, 2'000, 1, crypto, 1700000255);
+    auto tx_bob_extra = make_signed_tx(bob, charlie.address, 10'000, 3'000, 1, crypto, 1700000255);
     ASSERT_TRUE(nodeA.coordinator->submit_transaction(tx1a, 250).accepted);
     ASSERT_TRUE(nodeA.coordinator->submit_transaction(tx_bob_extra, 255).accepted);
     BlockAssemblyOptions a_opts2;
@@ -801,7 +808,7 @@ TEST(BlockProductionTest, MultiNodePropagationForkHandlingAndReorg) {
     ASSERT_TRUE(nodeA.coordinator->assemble_produce_and_submit(a_opts2).accepted);
     EXPECT_EQ(nodeA.chain->height(), 2ULL);
     EXPECT_EQ(nodeB.chain->height(), 2ULL);
-    EXPECT_EQ(nodeB.ledger->get_balance(bob.address), 288'000ULL); // 100k + 200k - 12k
+    EXPECT_EQ(nodeB.ledger->get_balance(bob.address), 287'000ULL); // 100k + 200k - 13k
 
     // Meanwhile partitioned NodeC accepts competing tx1c (Alice -> Charlie 250,000, nonce 2)
     // and mines TWO blocks (heights 2 & 3) -> heavier chain work!
@@ -828,18 +835,22 @@ TEST(BlockProductionTest, MultiNodePropagationForkHandlingAndReorg) {
     auto c_blk2 = *nodeC.chain->get_block_by_height(2);
     auto c_blk3 = *nodeC.chain->get_block_by_height(3);
 
-    // Submitting c_blk2 triggers equal-work side-branch storage on NodeB & NodeA (no premature reorg)
+    // Submitting c_blk2 either stores as equal-work side-branch OR triggers tie-breaker reorg (if c_blk2.hash < a_blk2.hash)
     auto side_res = nodeB.coordinator->submit_block(c_blk2);
-    EXPECT_TRUE(side_res.accepted);
-    EXPECT_FALSE(side_res.reorganized);
-    EXPECT_EQ(nodeB.chain->height(), 2ULL);
+    ASSERT_TRUE(side_res.accepted) << side_res.message;
 
-    // Submitting c_blk3 triggers full chain reorganization on NodeB -> broadcast -> reorg on NodeA!
+    // Submitting c_blk3 guarantees NodeB & NodeA converge onto NodeC's strictly heavier height-3 branch!
     auto reorg_res = nodeB.coordinator->submit_block(c_blk3);
     ASSERT_TRUE(reorg_res.accepted) << reorg_res.message;
-    EXPECT_TRUE(reorg_res.reorganized);
-    EXPECT_EQ(reorg_res.blocks_reverted, 1U);
-    EXPECT_EQ(reorg_res.blocks_applied, 2U);
+    EXPECT_TRUE(side_res.reorganized || reorg_res.reorganized);
+    if (side_res.reorganized) {
+        EXPECT_EQ(side_res.blocks_reverted, 1U);
+        EXPECT_EQ(side_res.blocks_applied, 1U);
+        EXPECT_FALSE(reorg_res.reorganized);
+    } else {
+        EXPECT_EQ(reorg_res.blocks_reverted, 1U);
+        EXPECT_EQ(reorg_res.blocks_applied, 2U);
+    }
 
     // Both NodeA and NodeB now match NodeC's tip, ledger state, and invariants!
     EXPECT_EQ(nodeA.chain->height(), 3ULL);

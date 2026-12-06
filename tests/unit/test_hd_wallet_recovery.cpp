@@ -206,7 +206,7 @@ TEST(HDWalletRecoveryTest, EndToEndFreshInstallWalletRecoveryAndSigning) {
         fund1.sender_pubkey = alice_keys.public_key;
         fund1.recipient = orig_acc0_idx0;
         fund1.amount = 500'000;
-        fund1.fee = 2'000;
+        fund1.fee = 3'000;
         fund1.nonce = 1;
         auto pre1 = fund1.serialize_for_id();
         fund1.signature = crypto->sign(pre1, alice_keys.secret_key);
@@ -219,7 +219,7 @@ TEST(HDWalletRecoveryTest, EndToEndFreshInstallWalletRecoveryAndSigning) {
         fund2.sender_pubkey = alice_keys.public_key;
         fund2.recipient = orig_acc1_idx0;
         fund2.amount = 300'000;
-        fund2.fee = 2'000;
+        fund2.fee = 3'000;
         fund2.nonce = 2;
         auto pre2 = fund2.serialize_for_id();
         fund2.signature = crypto->sign(pre2, alice_keys.secret_key);
@@ -319,7 +319,7 @@ TEST(HDWalletRecoveryTest, EndToEndFreshInstallWalletRecoveryAndSigning) {
     post_restore_spend.timestamp = 1700000350;
     post_restore_spend.recipient = bob_addr;
     post_restore_spend.amount = 20'000;
-    post_restore_spend.fee = 2'000;
+    post_restore_spend.fee = 3'000;
     post_restore_spend.nonce = scanner.get_nonce(orig_acc0_idx0) + 1;
     ASSERT_TRUE(restored_wallet.sign_transaction(post_restore_spend, orig_acc0_idx0, *crypto));
     ASSERT_TRUE(coord.submit_transaction(post_restore_spend, 350).accepted);
@@ -329,7 +329,7 @@ TEST(HDWalletRecoveryTest, EndToEndFreshInstallWalletRecoveryAndSigning) {
     b3_opts.reward_recipient = miner_addr;
     b3_opts.timestamp = 1700000400;
     ASSERT_TRUE(coord.assemble_produce_and_submit(b3_opts).accepted);
-    EXPECT_EQ(ledger->get_balance(orig_acc0_idx0), 311'000ULL - 22'000ULL);
+    EXPECT_EQ(ledger->get_balance(orig_acc0_idx0), 311'000ULL - 23'000ULL);
     EXPECT_EQ(ledger->get_nonce(orig_acc0_idx0), 3ULL);
 }
 
@@ -407,7 +407,7 @@ TEST(HDWalletRecoveryTest, CheckpointSnapshotInterruptResumeAndReorgRecovery) {
         ASSERT_TRUE(coord.assemble_produce_and_submit(opts).accepted);
     }
 
-    auto snap_block2 = ledger->create_snapshot(chain->height(), chain->tip_hash());
+    auto snap_block2 = ledger->export_snapshot(chain->height(), chain->tip_hash());
 
     // Block 3 sends 25,000 BUM from addr0 to addr1, then Block 4 rewards addr1
     Transaction internal_tx;
@@ -415,7 +415,7 @@ TEST(HDWalletRecoveryTest, CheckpointSnapshotInterruptResumeAndReorgRecovery) {
     internal_tx.timestamp = 1700000250;
     internal_tx.recipient = addr1;
     internal_tx.amount = 25'000;
-    internal_tx.fee = 2'000;
+    internal_tx.fee = 3'000;
     internal_tx.nonce = 1;
     ASSERT_TRUE(wallet.sign_transaction(internal_tx, addr0, *crypto));
     ASSERT_TRUE(coord.submit_transaction(internal_tx, 250).accepted);

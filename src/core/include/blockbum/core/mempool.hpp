@@ -55,7 +55,8 @@ struct MempoolConfig {
     size_t max_transactions{5'000};
     size_t max_bytes{16ULL * 1024ULL * 1024ULL};       // 16 MB total mempool budget
     size_t max_tx_size_bytes{256ULL * 1024ULL};        // 256 KB max single tx
-    uint64_t ttl_seconds{3'600};                       // 1 hour expiration default
+    uint64_t ttl_seconds{3'600};                       // 1 hour mempool residence TTL
+    uint64_t max_tx_age_seconds{0};                    // Optional timestamp age limit at admission (0 = disabled)
     uint64_t min_byte_fee_rate{economics::DEFAULT_BYTE_FEE_RATE};
     size_t max_pending_per_sender{64};
     size_t max_nonce_gap{64};
@@ -164,9 +165,9 @@ public:
             return {false, MempoolRejectReason::DuplicateTransaction, "Transaction already in mempool", tx_id_hex};
         }
 
-        // Check expiration if tx carries old timestamp and TTL expired
-        if (tx.timestamp != 0 && config_.ttl_seconds > 0 &&
-            tx.timestamp + config_.ttl_seconds < current_timestamp) {
+        // Check optional timestamp age limit if configured
+        if (tx.timestamp != 0 && config_.max_tx_age_seconds > 0 &&
+            tx.timestamp + config_.max_tx_age_seconds < current_timestamp) {
             return {false, MempoolRejectReason::Expired, "Transaction timestamp is already expired", tx_id_hex};
         }
 

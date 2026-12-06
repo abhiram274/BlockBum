@@ -91,6 +91,19 @@ class AccountLedger {
 public:
     AccountLedger() = default;
 
+    AccountLedger(const AccountLedger& other) {
+        std::lock_guard<std::mutex> lock(other.mutex_);
+        accounts_ = other.accounts_;
+        history_ = other.history_;
+        rewarded_heights_ = other.rewarded_heights_;
+        total_supply_ = other.total_supply_;
+    }
+
+    AccountLedger& operator=(const AccountLedger& other) {
+        replace_from(other);
+        return *this;
+    }
+
     // Calculate dynamic block reward with halving schedule
     [[nodiscard]] static uint64_t calculate_block_reward(core::BlockHeight height) {
         uint64_t halvings = height / HALVING_INTERVAL;
