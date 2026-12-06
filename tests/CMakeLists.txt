@@ -32,6 +32,8 @@ add_executable(blockbum_tests
     unit/test_governance.cpp
     unit/test_developer_ecosystem.cpp
     unit/test_application_ecosystem.cpp
+    unit/test_block_production.cpp
+    unit/test_hd_wallet_recovery.cpp
 )
 
 target_link_libraries(blockbum_tests PRIVATE

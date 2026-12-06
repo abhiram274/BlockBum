@@ -209,15 +209,35 @@ public:
             return result;
         }
 
+        // Build branch-local ancestor lookup helper walking backward from parent_opt
+        auto make_branch_ancestor_lookup = [&](const Block& cand_parent) {
+            return [this, cand_parent](BlockHeight target_h) -> std::optional<Block> {
+                if (target_h == cand_parent.header.height) {
+                    return cand_parent;
+                }
+                if (target_h > cand_parent.header.height) {
+                    return std::nullopt;
+                }
+                std::optional<Block> cur = cand_parent;
+                while (cur.has_value() && cur->header.height > target_h) {
+                    if (cur->header.height == 0) return std::nullopt;
+                    cur = get_block_by_hash(cur->header.previous_hash);
+                }
+                return cur;
+            };
+        };
+
+        auto ancestor_lookup = make_branch_ancestor_lookup(*parent_opt);
+
         // 3. Consensus validation (PoW difficulty or PoA authority)
         if (consensus != nullptr) {
-            if (!consensus->validate_block_consensus(block, parent_opt)) {
+            if (!consensus->validate_block_consensus_in_chain(block, parent_opt, ancestor_lookup)) {
                 return result;
             }
         }
 
         // 4. Calculate accumulated work
-        uint64_t block_work = consensus ? consensus->calculate_block_work(block.header) : 1;
+        uint64_t block_work = consensus ? consensus->calculate_block_work_in_chain(block, ancestor_lookup) : 1;
         uint64_t parent_work = get_chain_work(block.header.previous_hash);
         uint64_t new_total_work = parent_work + block_work;
 

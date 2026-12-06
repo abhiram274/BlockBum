@@ -313,6 +313,14 @@ flowchart TB
     * Independent verification specification in [docs/REPRODUCIBLE_BUILDS.md](REPRODUCIBLE_BUILDS.md).
   * Comprehensive test suite in `tests/unit/test_application_ecosystem.cpp`.
 
+### Phase 21: Block Production, Mining Pipeline & HD Wallet Recovery [COMPLETED]
+* **Status**: Completed (Full transaction validation & eviction mempool; consensus-independent deterministic `BlockAssembler` & `BlockTemplate`; cancellable PoW mining producer with extra-nonce cycling & chain-aware difficulty retargeting; PoA Ed25519 proposer validation; synchronized `NodeCoordinator` reorg ledger & mempool recovery; P2P orphan handling & RPC production endpoints; canonical BIP-39 12/24-word mnemonics & SLIP-0010 Ed25519 `m/44'/8888'/account'/change'/index'` HD wallet; account-based blockchain scanner with snapshot checkpoints, interrupted resume, gap-limit discovery, and reorg rewind).
+* **Deliverables**:
+  * Complete specification & audit report in [docs/PHASE21_BLOCK_PRODUCTION_AND_HD_WALLET.md](PHASE21_BLOCK_PRODUCTION_AND_HD_WALLET.md).
+  * Core pipeline modules: `mempool.hpp`, `block_assembler.hpp`, `block_producer.hpp`, `node_coordinator.hpp`, `wallet_scanner.hpp`.
+  * Cryptography & HD wallet modules: `bip39_wordlist.hpp`, `bip39.hpp`, `hd_wallet.hpp`.
+  * Automated verification suites: `tests/unit/test_block_production.cpp` and `tests/unit/test_hd_wallet_recovery.cpp`.
+
 
 ### Project Status: All 10 Engineering, Security & Testnet Phases Complete!
 * **Goal**: Transition from in-memory objects to a persistent, atomic blockchain database.

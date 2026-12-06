@@ -4,6 +4,7 @@
 #include "blockbum/network/wire_protocol.hpp"
 #include "blockbum/network/peer_book.hpp"
 #include "blockbum/core/blockchain.hpp"
+#include <functional>
 #include <memory>
 #include <unordered_set>
 #include <unordered_map>
@@ -162,6 +163,23 @@ public:
         return orphan_pool_.size();
     }
 
+    /// Attach external validated block and transaction acceptors (e.g. from NodeCoordinator)
+    /// Returns: 1 = accepted/attached, 2 = duplicate already known, 0 = rejected/invalid, -1 = orphan (parent missing)
+    using BlockAcceptor = std::function<int(const core::Block&)>;
+    using TxAcceptor = std::function<bool(const core::Transaction&)>;
+
+    void set_block_acceptor(BlockAcceptor acceptor) {
+        block_acceptor_ = std::move(acceptor);
+    }
+
+    void set_tx_acceptor(TxAcceptor acceptor) {
+        tx_acceptor_ = std::move(acceptor);
+    }
+
+    void set_consensus_engine(std::shared_ptr<consensus::IConsensusEngine> consensus) {
+        consensus_ = std::move(consensus);
+    }
+
 private:
     void send_message(const PeerId& recipient, MessageType type, const std::vector<uint8_t>& payload) {
         MessageHeader header;
@@ -183,6 +201,19 @@ private:
         }
     }
 
+    int accept_block_internal(const core::Block& block) {
+        if (block_acceptor_) {
+            return block_acceptor_(block);
+        }
+        if (block.header.height > 0 && !chain_->get_block_by_hash(block.header.previous_hash).has_value()) {
+            return -1; // Orphan
+        }
+        if (consensus_ != nullptr) {
+            return chain_->add_block_with_fork_choice(block, consensus_.get()).accepted ? 1 : 0;
+        }
+        return chain_->add_block(block) ? 1 : 0;
+    }
+
     void process_orphans_for(const core::Hash256& parent_hash) {
         std::vector<core::Block> attached_blocks;
         {
@@ -193,7 +224,7 @@ private:
                 if (it == orphan_pool_.end()) break;
                 core::Block child = it->second;
                 orphan_pool_.erase(it);
-                if (chain_->add_block(child)) {
+                if (accept_block_internal(child) == 1) {
                     attached_blocks.push_back(child);
                     current_parent = core::to_hex(child.block_hash);
                 } else {
@@ -256,7 +287,7 @@ private:
                         if (seen_blocks_.size() >= MAX_SEEN_CACHE) seen_blocks_.clear();
                         seen_blocks_.insert(hex_id);
                     }
-                    if (chain_->add_block(b)) {
+                    if (accept_block_internal(b) == 1) {
                         process_orphans_for(b.block_hash);
                     }
                 }
@@ -275,11 +306,14 @@ private:
                     seen_blocks_.insert(hex_id);
                 }
 
-                if (chain_->add_block(block)) {
+                int status = accept_block_internal(block);
+                if (status == 1) {
                     peer_book_->record_peer_success(from);
                     send_message("", MessageType::NewBlock, payload_to_vector(payload));
                     process_orphans_for(block.block_hash);
-                } else if (block.header.height > chain_->height() + 1) {
+                } else if (status == 2) {
+                    // Duplicate already known block - no penalty, no re-gossip
+                } else if (status == -1 || block.header.height > chain_->height() + 1) {
                     // Buffer in orphan pool and request sync
                     {
                         std::lock_guard<std::mutex> lock(orphan_mutex_);
@@ -308,6 +342,17 @@ private:
                         return;
                     }
                     seen_txs_.insert(hex_id);
+                }
+
+                if (tx_acceptor_) {
+                    if (!tx_acceptor_(tx)) {
+                        // Invalid transaction rejected: do not relay and penalize peer
+                        peer_book_->adjust_score(from, -20);
+                        if (peer_book_->is_banned(from)) {
+                            transport_->disconnect_peer(from);
+                        }
+                        break;
+                    }
                 }
 
                 // Relay valid transaction
@@ -369,6 +414,9 @@ private:
     std::shared_ptr<core::Blockchain> chain_;
     std::shared_ptr<INetworkTransport> transport_;
     std::shared_ptr<PeerAddressBook> peer_book_;
+    std::shared_ptr<consensus::IConsensusEngine> consensus_;
+    BlockAcceptor block_acceptor_;
+    TxAcceptor tx_acceptor_;
 
     std::mutex seen_mutex_;
     std::unordered_set<std::string> seen_blocks_;

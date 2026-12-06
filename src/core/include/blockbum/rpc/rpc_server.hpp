@@ -4,6 +4,7 @@
 #include "blockbum/core/blockchain.hpp"
 #include "blockbum/core/account_ledger.hpp"
 #include "blockbum/core/economic_model.hpp"
+#include "blockbum/core/node_coordinator.hpp"
 #include "blockbum/crypto/crypto_utils.hpp"
 #include "blockbum/rpc/faucet.hpp"
 #include <string>
@@ -39,10 +40,16 @@ class RpcServer {
 public:
     RpcServer(std::shared_ptr<core::Blockchain> blockchain,
               std::shared_ptr<ledger::AccountLedger> ledger,
-              std::shared_ptr<TestnetFaucet> faucet = nullptr)
+              std::shared_ptr<TestnetFaucet> faucet = nullptr,
+              std::shared_ptr<core::NodeCoordinator> coordinator = nullptr)
         : blockchain_(std::move(blockchain)),
           ledger_(std::move(ledger)),
-          faucet_(std::move(faucet)) {}
+          faucet_(std::move(faucet)),
+          coordinator_(std::move(coordinator)) {}
+
+    void set_coordinator(std::shared_ptr<core::NodeCoordinator> coordinator) {
+        coordinator_ = std::move(coordinator);
+    }
 
     // ========================================================================
     // 1. JSON-RPC 2.0 Request Dispatcher
@@ -54,6 +61,129 @@ public:
                                 const std::string& client_ip = "127.0.0.1") {
         if (method == "blockbum_getNodeInfo") {
             return format_success_response(id, get_node_info_json());
+        }
+        if (method == "bb_blockNumber") {
+            core::BlockHeight h = blockchain_ ? blockchain_->height() : 0;
+            std::ostringstream ss;
+            ss << "\"0x" << std::hex << h << "\"";
+            return format_success_response(id, ss.str());
+        }
+        if (method == "bb_getBalance") {
+            std::string address = parse_string_field(params_json, "address");
+            if (address.empty()) address = parse_first_array_string(params_json);
+            if (address.empty()) {
+                return format_error_response(id, JsonRpcErrorCode::InvalidParams, "Address parameter required");
+            }
+            core::Balance bal = ledger_ ? ledger_->get_balance(address) : 0;
+            return format_success_response(id, "\"" + std::to_string(bal) + "\"");
+        }
+        if (method == "bb_getTransactionCount") {
+            std::string address = parse_string_field(params_json, "address");
+            if (address.empty()) address = parse_first_array_string(params_json);
+            if (address.empty()) {
+                return format_error_response(id, JsonRpcErrorCode::InvalidParams, "Address parameter required");
+            }
+            core::Nonce nonce = ledger_ ? ledger_->get_nonce(address) : 0;
+            return format_success_response(id, std::to_string(nonce));
+        }
+        if (method == "blockbum_sendRawTransaction" || method == "bb_sendRawTransaction") {
+            if (!coordinator_) {
+                return format_error_response(id, JsonRpcErrorCode::InternalError, "Node coordinator / mempool not attached");
+            }
+            std::string raw_hex = parse_string_field(params_json, "raw_tx");
+            if (raw_hex.empty()) raw_hex = parse_string_field(params_json, "signed_tx_hex");
+            if (raw_hex.empty()) raw_hex = parse_first_array_string(params_json);
+            if (raw_hex.empty()) {
+                return format_error_response(id, JsonRpcErrorCode::InvalidParams, "raw_tx hex required");
+            }
+            try {
+                auto bytes = core::from_hex(strip_0x(raw_hex));
+                core::BinaryDeserializer d(bytes);
+                core::Transaction tx = core::Transaction::deserialize(d);
+                if (d.remaining() != 0) {
+                    return format_error_response(id, JsonRpcErrorCode::InvalidParams, "Trailing bytes in serialized transaction");
+                }
+                auto res = coordinator_->submit_transaction(tx);
+                if (!res.accepted) {
+                    return format_error_response(id, JsonRpcErrorCode::TransactionRejected,
+                                                 std::string(core::mempool_reject_reason_to_string(res.reason)) + ": " + res.detail);
+                }
+                return format_success_response(id, "\"0x" + res.tx_id_hex + "\"");
+            } catch (const std::exception& e) {
+                return format_error_response(id, JsonRpcErrorCode::InvalidParams, e.what());
+            }
+        }
+        if (method == "blockbum_getMempoolInfo") {
+            if (!coordinator_ || !coordinator_->mempool()) {
+                return format_error_response(id, JsonRpcErrorCode::InternalError, "Mempool unavailable");
+            }
+            auto mp = coordinator_->mempool();
+            auto pending = mp->get_pending_entries();
+            std::ostringstream ss;
+            ss << "{\"size\":" << pending.size() << ",\"bytes\":" << mp->total_bytes() << ",\"tx_ids\":[";
+            for (size_t i = 0; i < pending.size(); ++i) {
+                if (i > 0) ss << ",";
+                ss << "\"0x" << core::to_hex(pending[i].tx.tx_id) << "\"";
+            }
+            ss << "]}";
+            return format_success_response(id, ss.str());
+        }
+        if (method == "blockbum_getBlockTemplate" || method == "bb_getMiningWork") {
+            if (!coordinator_) {
+                return format_error_response(id, JsonRpcErrorCode::InternalError, "Node coordinator unavailable");
+            }
+            std::string producer = parse_string_field(params_json, "producer");
+            if (producer.empty()) producer = "bb1miner_default_00000000000000000000000000";
+            core::BlockAssemblyOptions opts;
+            opts.producer_id = producer;
+            opts.reward_recipient = producer;
+            auto asm_res = coordinator_->create_block_template(opts);
+            if (!asm_res.success) {
+                return format_error_response(id, JsonRpcErrorCode::InternalError, asm_res.error);
+            }
+            const auto& tmpl = asm_res.block_template;
+            std::string block_hex = "0x" + core::to_hex(tmpl.block.serialize());
+            std::string hdr_hex = "0x" + core::to_hex(tmpl.block.header.serialize());
+            std::ostringstream ss;
+            ss << "{\"height\":" << tmpl.height
+               << ",\"previous_hash\":\"0x" << core::to_hex(tmpl.previous_block_hash) << "\""
+               << ",\"merkle_root\":\"0x" << core::to_hex(tmpl.merkle_root) << "\""
+               << ",\"timestamp\":" << tmpl.timestamp
+               << ",\"target_difficulty_bits\":" << tmpl.target_difficulty_bits
+               << ",\"tx_count\":" << tmpl.block.transactions.size()
+               << ",\"total_fees_atomic\":" << tmpl.total_fees
+               << ",\"subsidy_atomic\":" << tmpl.block_subsidy
+               << ",\"header_preimage\":\"" << hdr_hex << "\""
+               << ",\"block_hex\":\"" << block_hex << "\"}";
+            return format_success_response(id, ss.str());
+        }
+        if (method == "blockbum_submitBlock" || method == "bb_submitWork") {
+            if (!coordinator_) {
+                return format_error_response(id, JsonRpcErrorCode::InternalError, "Node coordinator unavailable");
+            }
+            std::string block_hex = parse_string_field(params_json, "block_hex");
+            if (block_hex.empty()) {
+                return format_error_response(id, JsonRpcErrorCode::InvalidParams, "block_hex required");
+            }
+            try {
+                auto bytes = core::from_hex(strip_0x(block_hex));
+                core::BinaryDeserializer d(bytes);
+                core::Block blk = core::Block::deserialize(d);
+                if (d.remaining() != 0) {
+                    return format_error_response(id, JsonRpcErrorCode::InvalidParams, "Trailing bytes in block payload");
+                }
+                auto sub = coordinator_->submit_block(blk);
+                if (!sub.accepted) {
+                    return format_error_response(id, JsonRpcErrorCode::TransactionRejected, sub.message);
+                }
+                std::ostringstream ss;
+                ss << "{\"accepted\":true,\"reorganized\":" << (sub.reorganized ? "true" : "false")
+                   << ",\"active_height\":" << sub.active_height
+                   << ",\"tip_hash\":\"0x" << core::to_hex(sub.active_tip_hash) << "\"}";
+                return format_success_response(id, ss.str());
+            } catch (const std::exception& e) {
+                return format_error_response(id, JsonRpcErrorCode::InvalidParams, e.what());
+            }
         }
         if (method == "blockbum_getBlockByHeight") {
             core::BlockHeight height = parse_u64_field(params_json, "height");
@@ -210,6 +340,19 @@ private:
     std::shared_ptr<core::Blockchain> blockchain_;
     std::shared_ptr<ledger::AccountLedger> ledger_;
     std::shared_ptr<TestnetFaucet> faucet_;
+    std::shared_ptr<core::NodeCoordinator> coordinator_;
+
+    static std::string parse_first_array_string(const std::string& json) {
+        size_t p_idx = json.find("\"params\"");
+        if (p_idx == std::string::npos) return "";
+        size_t open_b = json.find('[', p_idx);
+        if (open_b == std::string::npos) return "";
+        size_t q1 = json.find('"', open_b + 1);
+        if (q1 == std::string::npos) return "";
+        size_t q2 = json.find('"', q1 + 1);
+        if (q2 == std::string::npos) return "";
+        return json.substr(q1 + 1, q2 - (q1 + 1));
+    }
 
     [[nodiscard]] std::string get_node_info_json() const {
         core::BlockHeight h = blockchain_ ? blockchain_->height() : 0;

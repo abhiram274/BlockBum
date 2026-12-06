@@ -1,6 +1,7 @@
 #pragma once
 
 #include "blockbum/core/types.hpp"
+#include "blockbum/core/block.hpp"
 #include "blockbum/core/transaction.hpp"
 #include "blockbum/core/merkle_tree.hpp"
 #include "blockbum/core/serializer.hpp"
@@ -393,6 +394,146 @@ public:
         if (total_supply_ > MAX_BUM_SUPPLY) {
             return false; // Supply cap violation
         }
+        return true;
+    }
+
+    /// Thread-safe snapshot copy of complete ledger state for atomic sandboxed validation
+    [[nodiscard]] AccountLedger clone() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        AccountLedger copy;
+        copy.accounts_ = accounts_;
+        copy.history_ = history_;
+        copy.rewarded_heights_ = rewarded_heights_;
+        copy.total_supply_ = total_supply_;
+        return copy;
+    }
+
+    /// Atomically replace current ledger state from a validated working copy
+    void replace_from(const AccountLedger& other) {
+        if (this == &other) return;
+        std::scoped_lock lock(mutex_, other.mutex_);
+        accounts_ = other.accounts_;
+        history_ = other.history_;
+        rewarded_heights_ = other.rewarded_heights_;
+        total_supply_ = other.total_supply_;
+    }
+
+    /// Reset ledger to empty genesis state
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        accounts_.clear();
+        history_.clear();
+        rewarded_heights_.clear();
+        total_supply_ = 0;
+    }
+
+    /// Identify whether tx at index 0 is a Coinbase or scheduled PoA proposer reward tx
+    [[nodiscard]] static bool is_coinbase_or_proposer_tx(const core::Transaction& tx,
+                                                         core::BlockHeight height,
+                                                         const std::string& expected_proposer = "") {
+        if (tx.sender == "COINBASE" && tx.fee == 0 && tx.nonce == height) {
+            return true;
+        }
+        if (!expected_proposer.empty() && tx.sender == expected_proposer && tx.fee == 0 && tx.nonce == height) {
+            return true;
+        }
+        return false;
+    }
+
+    /// Validate and atomically apply an entire non-genesis block's transactions and coinbase payout.
+    /// Does not modify *this unless all checks and state transitions succeed.
+    bool apply_block(const core::Block& block,
+                     const crypto::ICryptoEngine& crypto,
+                     const std::string& expected_proposer = "",
+                     bool use_fee_split = true) {
+        if (block.header.height == 0) {
+            return true;
+        }
+
+        AccountLedger sandbox = clone();
+        size_t user_start_idx = 0;
+        std::optional<core::Transaction> coinbase_tx;
+
+        if (!block.transactions.empty() &&
+            is_coinbase_or_proposer_tx(block.transactions[0], block.header.height, expected_proposer)) {
+            coinbase_tx = block.transactions[0];
+            user_start_idx = 1;
+        }
+
+        // Reject duplicate tx_ids or conflicting (sender, nonce) within the block
+        std::unordered_set<std::string> block_tx_ids;
+        core::Balance total_fees = 0;
+
+        for (size_t i = user_start_idx; i < block.transactions.size(); ++i) {
+            const auto& tx = block.transactions[i];
+            if (tx.sender == "COINBASE" || tx.sender == "SYSTEM") {
+                return false; // Unauthorized coinbase outside index 0
+            }
+
+            std::string id_hex = core::to_hex(tx.tx_id);
+            if (!block_tx_ids.insert(id_hex).second) {
+                return false; // Duplicate tx in same block
+            }
+
+            // Verify tx_id integrity
+            auto computed_id = crypto::CryptoUtils::sha256(tx.serialize_for_id());
+            if (computed_id != tx.tx_id) {
+                return false;
+            }
+
+            // Enforce size-based minimum fee floor
+            size_t tx_bytes = tx.serialize().size();
+            if (tx.fee < economics::calculate_minimum_fee(tx_bytes)) {
+                return false;
+            }
+
+            core::Balance next_fees = total_fees + tx.fee;
+            if (next_fees < total_fees) {
+                return false;
+            }
+            total_fees = next_fees;
+
+            if (!sandbox.apply_transaction(tx, crypto)) {
+                return false;
+            }
+        }
+
+        if (coinbase_tx.has_value()) {
+            if (coinbase_tx->recipient.empty()) {
+                return false;
+            }
+            uint64_t subsidy = calculate_block_reward(block.header.height);
+            uint64_t capped_subsidy = (sandbox.total_supply() + subsidy <= MAX_BUM_SUPPLY) ? subsidy : 0ULL;
+
+            auto split = use_fee_split ? economics::split_fees(total_fees)
+                                       : economics::FeeSplit{total_fees, 0};
+            uint64_t max_coinbase_payout = capped_subsidy + split.proposer_share;
+            if (coinbase_tx->amount > max_coinbase_payout) {
+                return false; // Unauthorized subsidy inflation
+            }
+            if (coinbase_tx->amount != max_coinbase_payout) {
+                return false; // Strict coinbase deterministic equality enforcement
+            }
+
+            if (use_fee_split) {
+                if (!sandbox.credit_block_reward_with_split(coinbase_tx->recipient, block.header.height, total_fees)) {
+                    return false;
+                }
+            } else {
+                if (sandbox.is_height_rewarded(block.header.height)) {
+                    return false;
+                }
+                sandbox.credit_block_reward(coinbase_tx->recipient, block.header.height, total_fees);
+            }
+        } else if (total_fees > 0) {
+            return false; // Block collected fees without a valid coinbase recipient
+        }
+
+        if (!sandbox.verify_state_invariants()) {
+            return false;
+        }
+
+        replace_from(sandbox);
         return true;
     }
 

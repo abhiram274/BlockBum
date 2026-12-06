@@ -1,10 +1,19 @@
 #include "blockbum/version.hpp"
 #include "blockbum/core/types.hpp"
 #include "blockbum/core/blockchain.hpp"
+#include "blockbum/core/consensus.hpp"
+#include "blockbum/core/account_ledger.hpp"
+#include "blockbum/core/mempool.hpp"
+#include "blockbum/core/block_assembler.hpp"
+#include "blockbum/core/block_producer.hpp"
+#include "blockbum/core/node_coordinator.hpp"
+#include "blockbum/core/wallet_scanner.hpp"
 #include "blockbum/storage/file_storage.hpp"
 #include "blockbum/network/tcp_transport.hpp"
 #include "blockbum/network/sync_manager.hpp"
 #include "blockbum/crypto/wallet.hpp"
+#include "blockbum/crypto/bip39.hpp"
+#include "blockbum/crypto/hd_wallet.hpp"
 #include <iostream>
 #include <memory>
 #include <string>
@@ -13,10 +22,12 @@
 
 void print_usage() {
     std::cout << "Usage: blockbum_node <command> [options]\n\n"
-              << "Blockchain Commands:\n"
+              << "Blockchain & Mining Commands:\n"
               << "  init                              Initialize genesis block in local storage\n"
               << "  status                            Display current blockchain height and tip hash\n"
               << "  create-block <msg>                Create and append a new block with a payload\n"
+              << "  assemble-block <miner_addr>       Assemble a valid BlockTemplate from ledger state\n"
+              << "  mine <miner_addr> [diff_bits]     Produce & validate a PoW block using BlockAssembler\n"
               << "  list                              List all blocks in the local chain\n"
               << "  validate                          Validate the entire chain structure and hashes\n"
               << "  run-node [options]                Start P2P node daemon (IPv4/IPv6 dual-stack)\n"
@@ -27,7 +38,11 @@ void print_usage() {
               << "    --peer-file <path>              Path to persistent peer book (default: data/peers.dat)\n"
               << "    --prune <blocks>                Pruned mode: keep last N blocks (0 = archival)\n"
               << "    --max-peers <n>                 Maximum inbound peer connections (default: 32)\n\n"
-              << "Wallet & Identity Commands:\n"
+              << "HD Wallet & Mnemonic Commands (BIP-39 + SLIP-0010 Ed25519):\n"
+              << "  hd-create [12|24]                 Generate a new HD wallet with BIP-39 mnemonic\n"
+              << "  hd-recover <words> [idx]          Restore HD wallet addresses & rescan local chain\n"
+              << "  rescan <words>                    Scan local blockchain to recover balances & history\n\n"
+              << "Legacy Wallet & Identity Commands:\n"
               << "  wallet-create <alias>             Generate a new pseudonymous identity keypair\n"
               << "  wallet-list                       List all identities in the local wallet\n"
               << "  wallet-export <alias>             Export secure recovery phrase for backup\n"
@@ -51,6 +66,28 @@ int main(int argc, char* argv[]) {
     if (command == "--version" || command == "-v") {
         std::cout << "BlockBum v" << blockbum::get_version_string() << "\n";
         return 0;
+    }
+
+    // HD Wallet commands (BIP-39 + SLIP-0010 Ed25519)
+    if (command == "hd-create") {
+        size_t word_count = 24;
+        if (argc >= 3) {
+            word_count = static_cast<size_t>(std::stoul(argv[2]));
+        }
+        try {
+            std::string mnemonic;
+            auto wallet = blockbum::crypto::HDWallet::create_new(word_count, "", mnemonic);
+            auto primary = wallet.derive_address(0, 0, 0);
+            std::cout << "[SUCCESS] Created BlockBum HD Wallet (SLIP-0010 Ed25519 / BIP-39)\n";
+            std::cout << "  Derivation Path: " << primary.derivation_path << "\n";
+            std::cout << "  Primary Address: " << primary.address << "\n";
+            std::cout << "  Mnemonic Backup (" << word_count << " words):\n  " << mnemonic << "\n";
+            std::cout << "  SECURITY: Write these words offline. Never share or store them unencrypted.\n";
+            return 0;
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << "\n";
+            return 1;
+        }
     }
 
     // Wallet commands
@@ -166,6 +203,58 @@ int main(int argc, char* argv[]) {
             std::cout << "  Payload:     " << payload_str << "\n";
         } else {
             std::cerr << "[ERROR] Block validation or insertion failed!\n";
+            return 1;
+        }
+    } else if (command == "assemble-block" || command == "mine") {
+        std::string miner_addr = (argc >= 3) ? argv[2] : "bb1miner000000000000000000000000000000000000";
+        uint32_t diff_bits = (command == "mine" && argc >= 4) ? static_cast<uint32_t>(std::stoul(argv[3])) : 8U;
+
+        auto ledger = std::make_shared<blockbum::ledger::AccountLedger>();
+        auto mempool = std::make_shared<blockbum::core::Mempool>();
+        auto pow_engine = std::make_shared<blockbum::consensus::PoWConsensusEngine>(diff_bits);
+        auto crypto = std::make_shared<blockbum::crypto::StandardCryptoEngine>();
+
+        blockbum::core::NodeCoordinator coord(chain, ledger, mempool, pow_engine, crypto);
+        coord.rebuild_ledger_from_canonical_chain();
+
+        blockbum::core::BlockAssemblyOptions opts;
+        opts.producer_id = miner_addr;
+        opts.reward_recipient = miner_addr;
+
+        if (command == "assemble-block") {
+            auto asm_res = coord.create_block_template(opts);
+            if (!asm_res.success) {
+                std::cerr << "[ERROR] " << asm_res.error << "\n";
+                return 1;
+            }
+            std::cout << "[TEMPLATE] Height: #" << asm_res.block_template.height
+                      << " | Txs: " << asm_res.block_template.block.transactions.size()
+                      << " | Difficulty: " << asm_res.block_template.target_difficulty_bits << " bits\n";
+        } else {
+            auto sub_res = coord.assemble_produce_and_submit(opts);
+            if (!sub_res.accepted) {
+                std::cerr << "[ERROR] " << sub_res.message << "\n";
+                return 1;
+            }
+            std::cout << "[MINED] Block #" << sub_res.active_height
+                      << " accepted! Tip: 0x" << blockbum::core::to_hex(sub_res.active_tip_hash) << "\n";
+        }
+    } else if (command == "hd-recover" || command == "rescan") {
+        if (argc < 3) {
+            std::cerr << "Error: mnemonic phrase required (quoted)\n";
+            return 1;
+        }
+        try {
+            auto wallet = blockbum::crypto::HDWallet::restore_from_mnemonic(argv[2]);
+            blockbum::core::WalletBlockchainScanner scanner;
+            auto scan_res = scanner.rescan(*chain, wallet);
+            std::cout << "[RESCAN] Completed: " << (scan_res.completed ? "YES" : "NO")
+                      << " | Height: #" << scan_res.last_scanned_height
+                      << " | Used Addresses: " << scan_res.discovered_used_addresses
+                      << " | History Txs: " << scan_res.transactions_found
+                      << " | Total Balance: " << scan_res.total_wallet_balance << " atomic units\n";
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << "\n";
             return 1;
         }
     } else if (command == "list") {

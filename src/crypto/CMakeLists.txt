@@ -27,4 +27,5 @@ target_link_libraries(blockbum_crypto
         pico_sha2
         blockbum_core
         monocypher
+        $<$<BOOL:${WIN32}>:bcrypt>
 )
