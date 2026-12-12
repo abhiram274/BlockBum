@@ -305,6 +305,14 @@ int main(int argc, char* argv[]) {
             }
         }
 
+        auto ledger = std::make_shared<blockbum::ledger::AccountLedger>();
+        auto mempool = std::make_shared<blockbum::core::Mempool>();
+        auto pow_engine = std::make_shared<blockbum::consensus::PoWConsensusEngine>(8U);
+        auto crypto = std::make_shared<blockbum::crypto::StandardCryptoEngine>();
+        auto coordinator = std::make_shared<blockbum::core::NodeCoordinator>(
+            chain, ledger, mempool, pow_engine, crypto, true);
+        coordinator->rebuild_ledger_from_canonical_chain();
+
         auto peer_book = std::make_shared<blockbum::network::PeerAddressBook>(peer_file);
         auto transport = std::make_shared<blockbum::network::TcpNetworkTransport>(max_peers);
         if (!transport->start(port)) {
@@ -314,8 +322,21 @@ int main(int argc, char* argv[]) {
 
         std::string node_id = "node_" + std::to_string(port);
         auto sync_mgr = std::make_shared<blockbum::network::NodeSyncManager>(node_id, chain, transport, peer_book);
+        sync_mgr->set_consensus_engine(pow_engine);
+        sync_mgr->set_block_acceptor([coordinator](const blockbum::core::Block& blk) -> int {
+            auto res = coordinator->submit_block(blk);
+            if (res.accepted) return 1;
+            if (res.already_known) return 2;
+            if (res.is_orphan) return -1;
+            return 0;
+        });
+        sync_mgr->set_tx_acceptor([coordinator](const blockbum::core::Transaction& tx) -> bool {
+            return coordinator->submit_transaction(tx).accepted;
+        });
+
         std::cout << "[P2P] BlockBum node " << node_id << " listening on dual-stack port " << port << "...\n";
-        std::cout << "[P2P] Node Mode: " << (prune_depth > 0 ? ("Pruned (retain last " + std::to_string(prune_depth) + " blocks)") : "Archival (retains full chain history)") << "\n";
+        std::cout << "[P2P] Consensus & Ledger validation: ACTIVE (NodeCoordinator + PoW + Mempool)\n";
+        std::cout << "[P2P] Node Mode: " << (prune_depth > 0 ? ("Pruned (retain last " + std::to_string(prune_depth) + " blocks; warning: wallet rescan limited)") : "Archival (retains full chain history)") << "\n";
         std::cout << "[P2P] Loaded " << peer_book->size() << " known peers from address book (" << peer_file << ")\n";
 
         // Connect to known peers from local address book first

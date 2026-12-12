@@ -108,8 +108,13 @@ public:
         return hash;
     }
 
+    static constexpr uint32_t MAX_SERIALIZED_ITEM_BYTES = 32U * 1024U * 1024U; // 32 MB safety cap
+
     std::vector<uint8_t> read_bytes() {
         uint32_t len = read_u32();
+        if (len > MAX_SERIALIZED_ITEM_BYTES) {
+            throw std::runtime_error("Serialized byte array exceeds maximum allowed size");
+        }
         check_available(len);
         std::vector<uint8_t> bytes(data_.begin() + static_cast<ptrdiff_t>(offset_),
                                    data_.begin() + static_cast<ptrdiff_t>(offset_ + len));
@@ -119,6 +124,9 @@ public:
 
     std::string read_string() {
         uint32_t len = read_u32();
+        if (len > MAX_SERIALIZED_ITEM_BYTES) {
+            throw std::runtime_error("Serialized string exceeds maximum allowed size");
+        }
         check_available(len);
         std::string str(reinterpret_cast<const char*>(data_.data() + offset_), len);
         offset_ += len;
@@ -131,7 +139,7 @@ public:
 
 private:
     void check_available(size_t count) const {
-        if (offset_ + count > data_.size()) {
+        if (offset_ > data_.size() || count > data_.size() - offset_) {
             throw std::runtime_error("Unexpected end of binary payload while deserializing");
         }
     }

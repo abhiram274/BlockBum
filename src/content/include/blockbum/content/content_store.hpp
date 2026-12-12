@@ -27,14 +27,30 @@ public:
         }
     }
 
+    // Validate CID strings to prevent path traversal attacks (allow only [A-Za-z0-9_-])
+    static bool is_safe_cid(const std::string& cid) {
+        if (cid.empty() || cid.size() > 160) return false;
+        for (char c : cid) {
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
     // Store a verified chunk to disk
     bool put_chunk(const ContentChunk& chunk) {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!is_safe_cid(chunk.cid)) return false;
 
-        // Verify chunk hash before storing
+        // Verify chunk hash before storing and bind CID suffix when standard format
         auto calculated_hash = crypto::CryptoUtils::sha256(chunk.encrypted_data);
         if (calculated_hash != chunk.chunk_hash) {
             return false; // Integrity violation
+        }
+        std::string expected_cid = "cid_sha256_" + core::to_hex(chunk.chunk_hash);
+        if (chunk.cid.rfind("cid_sha256_", 0) == 0 && chunk.cid != expected_cid) {
+            return false; // CID/chunk hash substitution rejected
         }
 
         auto chunk_path = storage_dir_ / (chunk.cid + ".chunk");
@@ -50,6 +66,7 @@ public:
     // Retrieve chunk by its CID
     [[nodiscard]] std::optional<ContentChunk> get_chunk(const std::string& cid) const {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!is_safe_cid(cid)) return std::nullopt;
         auto chunk_path = storage_dir_ / (cid + ".chunk");
         if (!std::filesystem::exists(chunk_path)) {
             return std::nullopt;
@@ -76,6 +93,7 @@ public:
     // Check if chunk exists locally
     [[nodiscard]] bool has_chunk(const std::string& cid) const {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!is_safe_cid(cid)) return false;
         if (chunk_cids_.find(cid) != chunk_cids_.end()) return true;
         auto chunk_path = storage_dir_ / (cid + ".chunk");
         return std::filesystem::exists(chunk_path);
@@ -84,6 +102,7 @@ public:
     // Store Manifest
     bool put_manifest(const ContentManifest& manifest) {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!is_safe_cid(manifest.root_cid)) return false;
         auto path = storage_dir_ / (manifest.root_cid + ".manifest");
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) return false;

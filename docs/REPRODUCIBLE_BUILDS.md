@@ -44,8 +44,8 @@ Get-FileHash BlockBum-Setup-0.2.0.msi -Algorithm SHA256
 ```
 
 ### Step 3: Verify Release Authority Signature
-Verify the Ed25519 signature of the manifest using the public key:
-- **Public Key**: `d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a`
+Verify the Ed25519 signature of the manifest using the configured release authority public key:
+- **Public Key (PLACEHOLDER — DEVNET ONLY):** Replace before Mainnet launch! The key `d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a` is the public **RFC 8032 Ed25519 Test Vector #1** key and MUST NEVER be trusted for production release binaries. Production Mainnet releases require an offline air-gapped / HSM-backed keypair published independently.
 - Verification Tool:
 ```bash
 python scripts/release/sign_release.py --verify release/update.json

@@ -62,13 +62,24 @@ struct Block {
         auto header_bytes = d.read_bytes();
         BinaryDeserializer header_d(header_bytes);
         b.header = BlockHeader::deserialize(header_d);
+        if (header_d.remaining() != 0) {
+            throw std::runtime_error("Unexpected trailing bytes in BlockHeader payload");
+        }
 
         uint32_t tx_count = d.read_u32();
+        // Each length-prefixed transaction takes at least 4 bytes; cap to prevent OOM bombs
+        constexpr uint32_t MAX_DESER_BLOCK_TXS = 100'000U;
+        if (tx_count > MAX_DESER_BLOCK_TXS || static_cast<size_t>(tx_count) > d.remaining() / 4U) {
+            throw std::runtime_error("Block transaction count exceeds safe payload bounds");
+        }
         b.transactions.reserve(tx_count);
         for (uint32_t i = 0; i < tx_count; ++i) {
             auto tx_bytes = d.read_bytes();
             BinaryDeserializer tx_d(tx_bytes);
             b.transactions.push_back(Transaction::deserialize(tx_d));
+            if (tx_d.remaining() != 0) {
+                throw std::runtime_error("Unexpected trailing bytes in Transaction payload");
+            }
         }
 
         b.block_hash = d.read_hash();

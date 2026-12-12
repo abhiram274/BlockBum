@@ -6,6 +6,7 @@
 #include "blockbum/content/storage_network.hpp"
 #include "blockbum/crypto/e2e_encryption.hpp"
 #include "blockbum/crypto/crypto_utils.hpp"
+#include "blockbum/crypto/standard_crypto.hpp"
 #include "blockbum/crypto/wallet.hpp"
 #include <memory>
 #include <vector>
@@ -42,9 +43,10 @@ public:
             throw std::runtime_error("File exceeds maximum supported size: 100 MB");
         }
 
-        // Generate random symmetric content encryption key
-        core::Hash256 file_key = crypto::CryptoUtils::sha256(
-            std::span<const uint8_t>(uploader.secret_key().data(), 32));
+        // Generate a fresh cryptographically random 256-bit content key per file upload
+        // (eliminates keystream reuse across multiple uploads by the same user)
+        core::Hash256 file_key{};
+        crypto::detail::fill_os_csprng(file_key);
 
         // Encrypt whole file contents locally
         auto encrypted_payload = crypto::E2EEncryptionEngine::encrypt(file_bytes, file_key, 0x424C4F42); // "BLOB"
@@ -149,9 +151,14 @@ public:
                                   chunk_opt->encrypted_data.end());
         }
 
-        // Decrypt assembled payload
+        // Decrypt assembled payload and verify AEAD authentication succeeded
         auto decrypted = crypto::E2EEncryptionEngine::decrypt(full_encrypted, encryption_key, 0x424C4F42);
-        decrypted.resize(manifest.original_file_size);
+        if (decrypted.empty() && manifest.original_file_size > 0) {
+            return std::nullopt; // AEAD authentication failed: never mask with zero bytes
+        }
+        if (decrypted.size() != manifest.original_file_size) {
+            return std::nullopt; // Length mismatch / corrupted payload
+        }
         return decrypted;
     }
 

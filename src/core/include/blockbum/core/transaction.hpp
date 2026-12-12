@@ -67,14 +67,16 @@ struct Transaction {
         tx.timestamp = d.read_u64();
 
         auto pub_bytes = d.read_bytes();
-        if (pub_bytes.size() == 32) {
-            std::copy(pub_bytes.begin(), pub_bytes.end(), tx.sender_pubkey.begin());
+        if (pub_bytes.size() != 32) {
+            throw std::runtime_error("Invalid sender_pubkey length during Transaction deserialization");
         }
+        std::copy(pub_bytes.begin(), pub_bytes.end(), tx.sender_pubkey.begin());
 
         auto sig_bytes = d.read_bytes();
-        if (sig_bytes.size() == 64) {
-            std::copy(sig_bytes.begin(), sig_bytes.end(), tx.signature.begin());
+        if (sig_bytes.size() != 64) {
+            throw std::runtime_error("Invalid signature length during Transaction deserialization");
         }
+        std::copy(sig_bytes.begin(), sig_bytes.end(), tx.signature.begin());
 
         tx.tx_id = d.read_hash();
         return tx;

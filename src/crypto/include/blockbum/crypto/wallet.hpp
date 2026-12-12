@@ -65,6 +65,7 @@ public:
     }
 
     Identity create_identity(const std::string& alias) {
+        validate_alias(alias);
         if (has_identity(alias)) {
             throw std::runtime_error("Identity alias already exists: " + alias);
         }
@@ -77,18 +78,17 @@ public:
     }
 
     Identity recover_identity(const std::string& alias, const std::string& recovery_hex) {
+        validate_alias(alias);
         if (has_identity(alias)) {
             throw std::runtime_error("Identity alias already exists: " + alias);
         }
 
         auto seed_bytes = core::from_hex(recovery_hex);
         auto* std_engine = dynamic_cast<StandardCryptoEngine*>(engine_.get());
-        KeyPair kp;
-        if (std_engine) {
-            kp = std_engine->derive_keypair_from_seed(seed_bytes);
-        } else {
-            kp = engine_->generate_keypair();
+        if (!std_engine) {
+            throw std::runtime_error("Recovery requires StandardCryptoEngine");
         }
+        KeyPair kp = std_engine->derive_keypair_from_seed(seed_bytes);
 
         Identity id(alias, kp);
         save_identity(id);
@@ -97,6 +97,7 @@ public:
     }
 
     [[nodiscard]] bool has_identity(const std::string& alias) const {
+        validate_alias(alias);
         for (const auto& id : identities_) {
             if (id.alias() == alias) return true;
         }
@@ -141,7 +142,21 @@ public:
     }
 
 private:
+    static void validate_alias(const std::string& alias) {
+        if (alias.empty() || alias.size() > 64) {
+            throw std::invalid_argument("Wallet alias must be 1..64 characters");
+        }
+        for (char c : alias) {
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '-' || c == '_';
+            if (!ok) {
+                throw std::invalid_argument("Invalid character in wallet alias (prevents path traversal)");
+            }
+        }
+    }
+
     void save_identity(const Identity& id) {
+        validate_alias(id.alias());
         auto wallet_file = keystore_dir_ / (id.alias() + ".wallet");
 
         core::BinarySerializer s;

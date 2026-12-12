@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <algorithm>
 #include <cstdint>
+#include <unordered_set>
 
 namespace blockbum::core {
 
@@ -136,13 +137,18 @@ public:
     }
 
     [[nodiscard]] ValidationResult validate_block(const Block& block, const std::optional<Block>& previous_block) const {
-        // 1. Validate transactions and Merkle Root
+        // 1. Validate transactions (reject duplicate tx_ids) and Merkle Root
         std::vector<Hash256> tx_hashes;
         tx_hashes.reserve(block.transactions.size());
+        std::unordered_set<std::string> seen_tx_ids;
+        seen_tx_ids.reserve(block.transactions.size());
         for (const auto& tx : block.transactions) {
             auto expected_id = crypto::CryptoUtils::sha256(tx.serialize_for_id());
             if (expected_id != tx.tx_id) {
                 return ValidationResult::InvalidTransaction;
+            }
+            if (!seen_tx_ids.insert(core::to_hex(tx.tx_id)).second) {
+                return ValidationResult::InvalidTransaction; // Duplicate tx_id (blocks CVE-2012-2459)
             }
             tx_hashes.push_back(tx.tx_id);
         }
@@ -184,11 +190,14 @@ public:
     ReorgResult add_block_with_fork_choice(Block block, const consensus::IConsensusEngine* consensus = nullptr) {
         ReorgResult result;
 
-        // Genesis block handling
+        // Genesis block handling: never allow resetting an already-advanced chain back to height 0
         if (block.header.height == 0) {
             auto genesis = create_genesis_block();
             if (block.block_hash != genesis.block_hash) {
                 return result;
+            }
+            if (height_ > 0 || storage_->get(as_span("tip_hash")).has_value()) {
+                return result; // Already initialized; refuse genesis reset
             }
             if (store_block(block, 1)) {
                 result.accepted = true;
@@ -240,14 +249,15 @@ public:
         uint64_t block_work = consensus ? consensus->calculate_block_work_in_chain(block, ancestor_lookup) : 1;
         uint64_t parent_work = get_chain_work(block.header.previous_hash);
         uint64_t new_total_work = parent_work + block_work;
-
-        // Persist block data and branch work
-        if (!persist_block_data(block, new_total_work)) {
-            return result;
+        if (new_total_work < parent_work) {
+            return result; // Chainwork overflow guard
         }
 
         // 5. Evaluate fork-choice: Is this extending active tip?
         if (block.header.previous_hash == tip_hash_) {
+            if (!persist_block_data(block, new_total_work)) {
+                return result;
+            }
             store_height_mapping(block.header.height, block.block_hash);
             storage_->put(as_span("tip_hash"), as_span(block.block_hash));
             storage_->put(as_span("active_work"), to_work_bytes(new_total_work));
@@ -271,6 +281,9 @@ public:
 
         if (!heavier && !tie_breaker) {
             // Side-chain stored, active tip preserved
+            if (!persist_block_data(block, new_total_work)) {
+                return result;
+            }
             result.accepted = true;
             result.reorganized = false;
             result.old_height = height_;
@@ -278,8 +291,12 @@ public:
             return result;
         }
 
-        // 7. Competing branch is heavier: execute deterministic reorganization
-        return execute_reorganization(block, new_total_work);
+        // 7. Competing branch is heavier: validate reorg depth BEFORE persisting
+        auto reorg_res = execute_reorganization(block, new_total_work);
+        if (reorg_res.accepted) {
+            persist_block_data(block, new_total_work);
+        }
+        return reorg_res;
     }
 
     ReorgResult add_block_with_fork_choice(Block block, const consensus::IConsensusEngine& consensus) {
@@ -544,9 +561,15 @@ private:
         }
         std::reverse(blocks_to_apply.begin(), blocks_to_apply.end());
 
-        // 5. Update height mappings to the new heavier branch
+        // 5. Update height mappings to the new heavier branch & remove stale higher keys
         for (const auto& b : blocks_to_apply) {
             store_height_mapping(b.header.height, b.block_hash);
+        }
+        if (fork_tip.header.height < height_) {
+            for (BlockHeight h = fork_tip.header.height + 1; h <= height_; ++h) {
+                std::string stale_key = "height:" + std::to_string(h);
+                storage_->remove(as_span(stale_key));
+            }
         }
 
         // 6. Update active tip and chain work

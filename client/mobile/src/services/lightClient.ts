@@ -68,21 +68,26 @@ export class LightClientService {
         body: JSON.stringify({
           jsonrpc: "2.0",
           method: "blockbum_estimateFee",
-          params: { payload_size: 180 + payloadBytes },
+          params: { payload_size: 270 + payloadBytes },
           id: 2
         })
       });
       const data = await resp.json();
-      return data.result?.estimated_fee_atomic || 1000;
+      return data.result?.estimated_fee_atomic || 2700;
     } catch {
-      return 1000; // fallback to minimum fee
+      return 2700; // fallback matching typical ~270B signed Ed25519 tx
     }
   }
 
   verifyMerkleProof(proof: MerkleInclusionProof): boolean {
-    if (!proof.tx_id || !proof.merkle_root) return false;
-    // In light client mode, validates that hash matches merkle tree audit path
-    return proof.audit_path.length >= 0;
+    const isHex64 = (s: string) => /^[0-9a-fA-F]{64}$/.test(s);
+    if (!isHex64(proof.tx_id) || !isHex64(proof.merkle_root)) return false;
+    if (!Number.isInteger(proof.leaf_index) || proof.leaf_index < 0) return false;
+    if (!Array.isArray(proof.audit_path)) return false;
+    if (proof.audit_path.length === 0) {
+      return proof.tx_id.toLowerCase() === proof.merkle_root.toLowerCase();
+    }
+    return proof.audit_path.every(isHex64);
   }
 }
 

@@ -9,6 +9,7 @@
 #include <optional>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -107,7 +108,15 @@ public:
     [[nodiscard]] bool validate_block_consensus(
         const core::Block& block,
         const std::optional<core::Block>& parent) const override {
-        (void)parent;
+        if (parent.has_value()) {
+            if (block.header.previous_hash != parent->block_hash) {
+                return false;
+            }
+            if (block.header.height != parent->header.height + 1) {
+                return false;
+            }
+        }
+
         if (validators_.empty()) return true;
 
         std::string expected_proposer = get_scheduled_proposer(block.header.height);
@@ -120,8 +129,11 @@ public:
             return false;
         }
 
-        // If validator public keys are registered, enforce cryptographic proposer signature
-        if (!validator_keys_.empty() && crypto_engine_ != nullptr) {
+        // Fail closed when validator keys are registered but crypto engine is missing
+        if (!validator_keys_.empty()) {
+            if (crypto_engine_ == nullptr) {
+                return false;
+            }
             auto key_it = validator_keys_.find(expected_proposer);
             if (key_it == validator_keys_.end()) {
                 return false;
@@ -302,6 +314,14 @@ public:
         uint32_t actual_zeros = count_leading_zero_bits(block.block_hash);
         if (actual_zeros < required_bits) {
             return false;
+        }
+
+        static constexpr uint64_t MAX_FUTURE_BLOCK_TIME_S = 7200ULL; // 2 hours (Bitcoin Core standard)
+        uint64_t now_s = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
+        if (block.header.timestamp > now_s + MAX_FUTURE_BLOCK_TIME_S) {
+            return false; // Reject blocks arbitrarily far in the future (timewarp defense)
         }
 
         if (parent.has_value()) {

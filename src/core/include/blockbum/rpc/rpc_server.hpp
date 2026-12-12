@@ -224,7 +224,8 @@ public:
         }
         if (method == "blockbum_estimateFee") {
             size_t payload_bytes = static_cast<size_t>(parse_u64_field(params_json, "payload_size"));
-            core::Balance fee = economics::calculate_minimum_fee(payload_bytes > 0 ? payload_bytes : 180);
+            // Default to realistic signed Ed25519 serialized tx size (~270 bytes) instead of 180
+            core::Balance fee = economics::calculate_minimum_fee(payload_bytes > 0 ? payload_bytes : 270);
             std::ostringstream ss;
             ss << "{\"estimated_fee_atomic\":" << fee << ",\"fee_bum\":" << std::fixed << std::setprecision(6)
                << (static_cast<double>(fee) / ledger::BUM_DECIMALS) << "}";
@@ -238,8 +239,14 @@ public:
                 return format_error_response(id, JsonRpcErrorCode::InternalError, "Faucet service unavailable on this node");
             }
             std::string address = parse_string_field(params_json, "address");
-            uint64_t now_ts = parse_u64_field(params_json, "timestamp");
-            if (now_ts == 0) now_ts = 1700000000;
+            uint64_t now_ts = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count());
+            // Only honor client-supplied timestamp in offline/zero-clock test harnesses when not advancing future
+            uint64_t req_ts = parse_u64_field(params_json, "timestamp");
+            if (req_ts != 0 && req_ts <= now_ts + 60ULL) {
+                now_ts = req_ts;
+            }
 
             auto resp = faucet_->request_tokens(address, client_ip, now_ts);
             if (resp.status == FaucetStatus::Success) {

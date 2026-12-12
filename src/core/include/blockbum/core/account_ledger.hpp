@@ -65,6 +65,10 @@ struct StateSnapshot {
         snap.state_root = d.read_hash();
         snap.total_supply = d.read_u64();
         uint32_t count = d.read_u32();
+        constexpr uint32_t MAX_DESER_SNAPSHOT_ACCOUNTS = 1'000'000U;
+        if (count > MAX_DESER_SNAPSHOT_ACCOUNTS || static_cast<size_t>(count) > d.remaining() / 20U) {
+            throw std::runtime_error("StateSnapshot account count exceeds safe payload bounds");
+        }
         snap.accounts.reserve(count);
         for (uint32_t i = 0; i < count; ++i) {
             std::string addr = d.read_string();
@@ -211,8 +215,12 @@ public:
         sender_acc.balance -= total_required;
         sender_acc.nonce++;
 
-        // Credit recipient
-        accounts_[tx.recipient].balance += tx.amount;
+        // Credit recipient with explicit overflow guard
+        auto& rec_balance = accounts_[tx.recipient].balance;
+        if (rec_balance + tx.amount < rec_balance) {
+            return false;
+        }
+        rec_balance += tx.amount;
 
         // Record transfer history
         history_[tx.sender].push_back({core::to_hex(tx.tx_id), tx.sender, tx.recipient, tx.amount, tx.fee, tx.nonce, tx.timestamp});
@@ -399,6 +407,9 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         uint64_t sum_balances = 0;
         for (const auto& [addr, state] : accounts_) {
+            if (sum_balances + state.balance < sum_balances) {
+                return false; // Overflow violation
+            }
             sum_balances += state.balance;
         }
         if (sum_balances != total_supply_) {

@@ -112,17 +112,39 @@ private:
         std::ifstream file(db_file_, std::ios::binary);
         if (!file.is_open()) return;
 
+        // Detect corruption/truncation instead of silently swallowing half-written records
+        constexpr uint32_t MAX_STORAGE_ENTRY_BYTES = 64U * 1024U * 1024U;
         memory_map_.clear();
         while (file.peek() != EOF) {
             uint32_t klen = 0;
-            if (!file.read(reinterpret_cast<char*>(&klen), sizeof(klen))) break;
+            if (!file.read(reinterpret_cast<char*>(&klen), sizeof(klen))) {
+                memory_map_.clear();
+                return;
+            }
+            if (klen > MAX_STORAGE_ENTRY_BYTES) {
+                memory_map_.clear();
+                return;
+            }
             std::string key(klen, '\0');
-            if (!file.read(key.data(), static_cast<std::streamsize>(klen))) break;
+            if (!file.read(key.data(), static_cast<std::streamsize>(klen))) {
+                memory_map_.clear();
+                return;
+            }
 
             uint32_t vlen = 0;
-            if (!file.read(reinterpret_cast<char*>(&vlen), sizeof(vlen))) break;
+            if (!file.read(reinterpret_cast<char*>(&vlen), sizeof(vlen))) {
+                memory_map_.clear();
+                return;
+            }
+            if (vlen > MAX_STORAGE_ENTRY_BYTES) {
+                memory_map_.clear();
+                return;
+            }
             std::vector<uint8_t> val(vlen);
-            if (!file.read(reinterpret_cast<char*>(val.data()), static_cast<std::streamsize>(vlen))) break;
+            if (!file.read(reinterpret_cast<char*>(val.data()), static_cast<std::streamsize>(vlen))) {
+                memory_map_.clear();
+                return;
+            }
 
             memory_map_[key] = std::move(val);
         }
@@ -147,8 +169,13 @@ private:
         file.close();
 
         std::error_code ec;
-        std::filesystem::copy_file(tmp_file, db_file_, std::filesystem::copy_options::overwrite_existing, ec);
-        std::filesystem::remove(tmp_file, ec);
+        std::filesystem::rename(tmp_file, db_file_, ec);
+        if (ec) {
+            // Fallback for Windows overwrite semantics when rename fails across open handles
+            ec.clear();
+            std::filesystem::copy_file(tmp_file, db_file_, std::filesystem::copy_options::overwrite_existing, ec);
+            std::filesystem::remove(tmp_file, ec);
+        }
     }
 
     std::filesystem::path base_dir_;

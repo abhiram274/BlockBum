@@ -4,6 +4,7 @@
 #include "blockbum/core/types.hpp"
 #include "blockbum/core/serializer.hpp"
 #include "blockbum/crypto/e2e_encryption.hpp"
+#include "blockbum/crypto/standard_crypto.hpp"
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -74,11 +75,18 @@ private:
         }
 
         auto serialized = s.take_data();
-        // Encrypt on disk with storage_key using fixed nonce 0x544F5245 (STORE)
-        auto ciphertext = crypto::E2EEncryptionEngine::encrypt(serialized, storage_key_, 0x544F5245);
+        // Generate a fresh random 64-bit nonce per save to prevent AEAD keystream reuse
+        uint8_t nonce_bytes[8]{};
+        crypto::detail::fill_os_csprng(nonce_bytes);
+        uint64_t nonce = 0;
+        std::memcpy(&nonce, nonce_bytes, sizeof(nonce));
+        auto ciphertext = crypto::E2EEncryptionEngine::encrypt(serialized, storage_key_, nonce);
 
         std::ofstream out(db_path_, std::ios::binary | std::ios::trunc);
         if (out.is_open()) {
+            const uint8_t magic[4] = {'B', 'H', 'S', '2'};
+            out.write(reinterpret_cast<const char*>(magic), 4);
+            out.write(reinterpret_cast<const char*>(nonce_bytes), 8);
             out.write(reinterpret_cast<const char*>(ciphertext.data()), static_cast<std::streamsize>(ciphertext.size()));
         }
     }
@@ -90,12 +98,24 @@ private:
         std::ifstream in(db_path_, std::ios::binary);
         if (!in.is_open()) return;
 
-        std::vector<uint8_t> ciphertext((std::istreambuf_iterator<char>(in)),
-                                         std::istreambuf_iterator<char>());
-        if (ciphertext.empty()) return;
+        std::vector<uint8_t> raw((std::istreambuf_iterator<char>(in)),
+                                  std::istreambuf_iterator<char>());
+        if (raw.empty()) return;
 
         try {
-            auto decrypted = crypto::E2EEncryptionEngine::decrypt(ciphertext, storage_key_, 0x544F5245);
+            std::vector<uint8_t> decrypted;
+            if (raw.size() >= 12 && raw[0] == 'B' && raw[1] == 'H' && raw[2] == 'S' && raw[3] == '2') {
+                uint64_t nonce = 0;
+                std::memcpy(&nonce, raw.data() + 4, sizeof(nonce));
+                std::span<const uint8_t> ct(raw.data() + 12, raw.size() - 12);
+                decrypted = crypto::E2EEncryptionEngine::decrypt(ct, storage_key_, nonce);
+            } else {
+                decrypted = crypto::E2EEncryptionEngine::decrypt(raw, storage_key_, 0x544F5245);
+            }
+            if (decrypted.empty()) {
+                records_.clear();
+                return;
+            }
             core::BinaryDeserializer d(decrypted);
 
             uint32_t count = d.read_u32();

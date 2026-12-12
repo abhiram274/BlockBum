@@ -115,6 +115,10 @@ struct BlockBatchPayload {
     static BlockBatchPayload deserialize(core::BinaryDeserializer& d) {
         BlockBatchPayload p;
         uint32_t count = d.read_u32();
+        constexpr uint32_t MAX_BATCH_BLOCKS = 10'000U;
+        if (count > MAX_BATCH_BLOCKS || static_cast<size_t>(count) > d.remaining() / 4U) {
+            throw std::runtime_error("BlockBatchPayload block count exceeds safe bounds");
+        }
         p.blocks.reserve(count);
         for (uint32_t i = 0; i < count; ++i) {
             auto b_bytes = d.read_bytes();
@@ -179,6 +183,10 @@ struct PeersPayload {
     static PeersPayload deserialize(core::BinaryDeserializer& d) {
         PeersPayload p;
         uint32_t count = d.read_u32();
+        constexpr uint32_t MAX_PEER_ENTRIES = 10'000U;
+        if (count > MAX_PEER_ENTRIES || static_cast<size_t>(count) > d.remaining() / 4U) {
+            throw std::runtime_error("PeersPayload count exceeds safe bounds");
+        }
         p.peers.reserve(count);
         for (uint32_t i = 0; i < count; ++i) {
             auto b = d.read_bytes();
@@ -224,6 +232,10 @@ struct HeadersPayload {
     static HeadersPayload deserialize(core::BinaryDeserializer& d) {
         HeadersPayload p;
         uint32_t count = d.read_u32();
+        constexpr uint32_t MAX_HEADER_ENTRIES = 10'000U;
+        if (count > MAX_HEADER_ENTRIES || static_cast<size_t>(count) > d.remaining() / 4U) {
+            throw std::runtime_error("HeadersPayload count exceeds safe bounds");
+        }
         p.headers.reserve(count);
         for (uint32_t i = 0; i < count; ++i) {
             auto b = d.read_bytes();

@@ -361,14 +361,19 @@ private:
                     goto cleanup;
                 }
 
-                size_t total_msg_size = 13 + header.payload_size;
+                size_t total_msg_size = 13U + static_cast<size_t>(header.payload_size);
                 if (rx_buffer.size() < total_msg_size) {
                     break;
                 }
 
                 if (handler_ && running_) {
-                    std::span<const uint8_t> full_msg(rx_buffer.data(), total_msg_size);
-                    handler_(peer_id, full_msg);
+                    try {
+                        std::span<const uint8_t> full_msg(rx_buffer.data(), total_msg_size);
+                        handler_(peer_id, full_msg);
+                    } catch (...) {
+                        // Drop malformed/exception-throwing packet instead of crashing node
+                        goto cleanup;
+                    }
                 }
 
                 rx_buffer.erase(rx_buffer.begin(), rx_buffer.begin() + static_cast<ptrdiff_t>(total_msg_size));

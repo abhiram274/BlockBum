@@ -19,13 +19,20 @@ std::vector<uint8_t> from_hex(std::string_view hex_str) {
         throw std::invalid_argument("Hex string must have an even number of characters");
     }
 
+    auto nibble = [](char c) -> uint8_t {
+        if (c >= '0' && c <= '9') return static_cast<uint8_t>(c - '0');
+        if (c >= 'a' && c <= 'f') return static_cast<uint8_t>(10 + (c - 'a'));
+        if (c >= 'A' && c <= 'F') return static_cast<uint8_t>(10 + (c - 'A'));
+        throw std::invalid_argument("Invalid non-hexadecimal character in hex string");
+    };
+
     std::vector<uint8_t> bytes;
     bytes.reserve(hex_str.size() / 2);
 
     for (size_t i = 0; i < hex_str.size(); i += 2) {
-        std::string byte_string = std::string(hex_str.substr(i, 2));
-        auto byte = static_cast<uint8_t>(std::stoul(byte_string, nullptr, 16));
-        bytes.push_back(byte);
+        uint8_t hi = nibble(hex_str[i]);
+        uint8_t lo = nibble(hex_str[i + 1]);
+        bytes.push_back(static_cast<uint8_t>((hi << 4) | lo));
     }
 
     return bytes;

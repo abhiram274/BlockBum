@@ -44,8 +44,22 @@ public:
         uint8_t raw_shared[32]{};
         crypto_x25519(raw_shared, my_x_sk, peer_x_pk);
 
+        // Reject all-zero shared secret (low-order Curve25519 peer public key)
+        uint8_t zero32[32]{};
+        bool is_zero = (crypto_verify32(raw_shared, zero32) == 0);
+
+        crypto_wipe(hash, sizeof(hash));
+        crypto_wipe(my_x_sk, sizeof(my_x_sk));
+
+        if (is_zero) {
+            crypto_wipe(raw_shared, sizeof(raw_shared));
+            throw std::runtime_error("X25519 shared secret is zero (low-order peer public key rejected)");
+        }
+
         // 4. Hash raw shared secret with SHA-256 for uniform key distribution
-        return CryptoUtils::sha256(std::span<const uint8_t>(raw_shared, 32));
+        auto derived = CryptoUtils::sha256(std::span<const uint8_t>(raw_shared, 32));
+        crypto_wipe(raw_shared, sizeof(raw_shared));
+        return derived;
     }
 
     // Authenticated encryption (AEAD) with 256-bit key and 128-bit Poly1305 authentication tag

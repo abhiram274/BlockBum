@@ -56,9 +56,12 @@ public:
             return {FaucetStatus::InvalidAddress, 0, 0, "", "Invalid BlockBum recipient address (must begin with bb1)"};
         }
 
-        // 2. Check address cooldown
+        // 2. Check address cooldown (guard uint64 underflow on decreasing timestamp)
         auto addr_it = last_request_by_address_.find(recipient_address);
         if (addr_it != last_request_by_address_.end()) {
+            if (current_time_seconds < addr_it->second) {
+                return {FaucetStatus::RateLimited, 0, cooldown_seconds_, "", "Invalid decreasing timestamp rejected."};
+            }
             uint64_t elapsed = current_time_seconds - addr_it->second;
             if (elapsed < cooldown_seconds_) {
                 uint64_t remaining = cooldown_seconds_ - elapsed;
@@ -70,6 +73,9 @@ public:
         if (!client_ip.empty()) {
             auto ip_it = last_request_by_ip_.find(client_ip);
             if (ip_it != last_request_by_ip_.end()) {
+                if (current_time_seconds < ip_it->second) {
+                    return {FaucetStatus::RateLimited, 0, cooldown_seconds_, "", "Invalid decreasing timestamp rejected."};
+                }
                 uint64_t elapsed = current_time_seconds - ip_it->second;
                 if (elapsed < cooldown_seconds_) {
                     uint64_t remaining = cooldown_seconds_ - elapsed;
@@ -78,9 +84,13 @@ public:
             }
         }
 
-        // 4. Check faucet reserve solvency
+        // 4. Check faucet reserve solvency & MAX_BUM_SUPPLY cap
         if (faucet_pool_balance_ < drip_amount_) {
             return {FaucetStatus::PoolExhausted, 0, 0, "", "Testnet faucet pool temporarily exhausted"};
+        }
+        if (ledger_ && (ledger_->total_supply() + drip_amount_ < ledger_->total_supply() ||
+                        ledger_->total_supply() + drip_amount_ > ledger::MAX_BUM_SUPPLY)) {
+            return {FaucetStatus::PoolExhausted, 0, 0, "", "Maximum BUM supply cap reached"};
         }
 
         // 5. Credit recipient in ledger

@@ -4,6 +4,7 @@
 #include "blockbum/core/serializer.hpp"
 #include "blockbum/crypto/crypto_utils.hpp"
 #include "blockbum/crypto/e2e_encryption.hpp"
+#include "blockbum/crypto/standard_crypto.hpp"
 #include "monocypher.h"
 #include <vector>
 #include <span>
@@ -184,7 +185,19 @@ public:
             return plaintext;
         }
 
-        // 1. Check if peer performed a DH ratchet step (new ephemeral public key)
+        // 1. Snapshot ratchet state so AEAD failure never permanently desynchronizes state
+        auto saved_peer_dh = peer_dh_pubkey_;
+        auto saved_our_dh_sk = our_dh_seckey_;
+        auto saved_our_dh_pk = our_dh_pubkey_;
+        auto saved_has_our_dh = has_our_dh_;
+        auto saved_root = root_key_;
+        auto saved_send_ck = sending_chain_key_;
+        auto saved_recv_ck = receiving_chain_key_;
+        auto saved_send_num = sending_message_number_;
+        auto saved_recv_num = receiving_message_number_;
+        auto saved_prev_send = previous_chain_length_;
+        auto saved_skipped = skipped_message_keys_;
+
         if (msg.header.dh_pubkey != peer_dh_pubkey_) {
             skip_message_keys(msg.header.previous_chain_length);
             dh_ratchet_step(msg.header.dh_pubkey);
@@ -194,14 +207,32 @@ public:
 
         // 2. Derive message key for this index
         auto mk = kdf_ck(receiving_chain_key_, 0x01);
-        receiving_chain_key_ = kdf_ck(receiving_chain_key_, 0x02); // Advance receiving chain key
-        receiving_message_number_++;
+        auto next_recv_ck = kdf_ck(receiving_chain_key_, 0x02);
 
         uint64_t nonce = (static_cast<uint64_t>(msg.header.previous_chain_length) << 32) | msg.header.message_number;
         auto plaintext = crypto::E2EEncryptionEngine::decrypt(msg.ciphertext, mk, nonce);
 
         // Securely erase message key
-        std::fill(mk.begin(), mk.end(), 0);
+        crypto_wipe(mk.data(), mk.size());
+
+        // Only commit ratchet state advance if AEAD decryption succeeded
+        if (plaintext.empty() && msg.ciphertext.size() >= 16) {
+            peer_dh_pubkey_ = saved_peer_dh;
+            our_dh_seckey_ = saved_our_dh_sk;
+            our_dh_pubkey_ = saved_our_dh_pk;
+            has_our_dh_ = saved_has_our_dh;
+            root_key_ = saved_root;
+            sending_chain_key_ = saved_send_ck;
+            receiving_chain_key_ = saved_recv_ck;
+            sending_message_number_ = saved_send_num;
+            receiving_message_number_ = saved_recv_num;
+            previous_chain_length_ = saved_prev_send;
+            skipped_message_keys_ = std::move(saved_skipped);
+            return {};
+        }
+
+        receiving_chain_key_ = next_recv_ck;
+        receiving_message_number_++;
         return plaintext;
     }
 
@@ -221,17 +252,9 @@ public:
         return receiving_message_number_;
     }
 
-    /// Helper: generate a fresh X25519 keypair
+    /// Helper: generate a fresh cryptographically random X25519 keypair
     static void generate_x25519_keypair(std::array<uint8_t, 32>& out_sec, std::array<uint8_t, 32>& out_pub) {
-        // Deterministic pseudo-random seed from system entropy + Monocypher
-        static uint64_t counter = 1000;
-        counter++;
-        uint8_t seed_bytes[32]{};
-        for (int i = 0; i < 8; ++i) {
-            seed_bytes[i] = static_cast<uint8_t>((counter >> (i * 8)) & 0xFF);
-        }
-        auto seed_hash = crypto::CryptoUtils::sha256(seed_bytes);
-        std::copy(seed_hash.begin(), seed_hash.end(), out_sec.begin());
+        crypto::detail::fill_os_csprng(out_sec);
         out_sec[0]  &= 248;
         out_sec[31] &= 127;
         out_sec[31] |= 64;

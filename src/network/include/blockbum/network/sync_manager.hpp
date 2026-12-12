@@ -240,15 +240,24 @@ private:
 
     void handle_message(const PeerId& from, std::span<const uint8_t> msg) {
         if (msg.size() < 13) return; // Malformed header
-        core::BinaryDeserializer hd(msg.subspan(0, 13));
-        MessageHeader header = MessageHeader::deserialize(hd);
+        MessageHeader header;
+        try {
+            core::BinaryDeserializer hd(msg.subspan(0, 13));
+            header = MessageHeader::deserialize(hd);
+        } catch (...) {
+            peer_book_->adjust_score(from, -20);
+            return;
+        }
 
         if (header.magic != PROTOCOL_MAGIC) return; // Drop unrecognized packet
-        if (msg.size() < 13 + header.payload_size) return;
+        if (header.payload_size > MAX_MESSAGE_SIZE || static_cast<size_t>(header.payload_size) > msg.size() - 13U) {
+            return;
+        }
 
         std::span<const uint8_t> payload = msg.subspan(13, header.payload_size);
         core::BinaryDeserializer pd(payload);
 
+        try {
         switch (header.type) {
             case MessageType::GetStatus: {
                 StatusPayload resp;
@@ -300,20 +309,26 @@ private:
 
                 {
                     std::lock_guard<std::mutex> lock(seen_mutex_);
-                    if (seen_blocks_.size() >= MAX_SEEN_CACHE) seen_blocks_.clear();
                     if (seen_blocks_.find(hex_id) != seen_blocks_.end()) {
                         return; // Prevent duplicate processing and gossip storms
                     }
-                    seen_blocks_.insert(hex_id);
                 }
 
                 int status = accept_block_internal(block);
                 if (status == 1) {
+                    {
+                        std::lock_guard<std::mutex> lock(seen_mutex_);
+                        if (seen_blocks_.size() >= MAX_SEEN_CACHE) seen_blocks_.clear();
+                        seen_blocks_.insert(hex_id);
+                    }
                     peer_book_->record_peer_success(from);
                     send_message("", MessageType::NewBlock, payload_to_vector(payload));
                     process_orphans_for(block.block_hash);
                 } else if (status == 2) {
                     // Duplicate already known block - no penalty, no re-gossip
+                    std::lock_guard<std::mutex> lock(seen_mutex_);
+                    if (seen_blocks_.size() >= MAX_SEEN_CACHE) seen_blocks_.clear();
+                    seen_blocks_.insert(hex_id);
                 } else if (status == -1 || block.header.height > chain_->height() + 1) {
                     // Buffer in orphan pool and request sync
                     {
@@ -324,7 +339,7 @@ private:
                     }
                     request_sync_from_peer(from);
                 } else {
-                    // Misbehaving peer sent an invalid block: penalize reputation
+                    // Misbehaving peer sent an invalid block: penalize reputation (do NOT poison seen_blocks_)
                     peer_book_->adjust_score(from, -50);
                     if (peer_book_->is_banned(from)) {
                         transport_->disconnect_peer(from);
@@ -338,22 +353,26 @@ private:
 
                 {
                     std::lock_guard<std::mutex> lock(seen_mutex_);
-                    if (seen_txs_.size() >= MAX_SEEN_CACHE) seen_txs_.clear();
                     if (seen_txs_.find(hex_id) != seen_txs_.end()) {
                         return;
                     }
-                    seen_txs_.insert(hex_id);
                 }
 
                 if (tx_acceptor_) {
                     if (!tx_acceptor_(tx)) {
-                        // Invalid transaction rejected: do not relay and penalize peer
+                        // Invalid transaction rejected: do not relay, do NOT poison seen_txs_, and penalize peer
                         peer_book_->adjust_score(from, -20);
                         if (peer_book_->is_banned(from)) {
                             transport_->disconnect_peer(from);
                         }
                         break;
                     }
+                }
+
+                {
+                    std::lock_guard<std::mutex> lock(seen_mutex_);
+                    if (seen_txs_.size() >= MAX_SEEN_CACHE) seen_txs_.clear();
+                    seen_txs_.insert(hex_id);
                 }
 
                 // Relay valid transaction
@@ -404,6 +423,12 @@ private:
             }
             default:
                 break;
+        }
+        } catch (...) {
+            peer_book_->adjust_score(from, -20);
+            if (peer_book_->is_banned(from)) {
+                transport_->disconnect_peer(from);
+            }
         }
     }
 
