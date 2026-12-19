@@ -132,6 +132,8 @@ public:
         }
 
         tmpl.block.transactions[0].sender = credentials.validator_id;
+        std::string poa_bind = "BBUM_POA:" + to_hex(tmpl.block.header.previous_hash);
+        tmpl.block.transactions[0].payload.assign(poa_bind.begin(), poa_bind.end());
         if (credentials.has_signing_key) {
             consensus::PoAConsensusEngine::sign_proposer_transaction(
                 tmpl.block.transactions[0],

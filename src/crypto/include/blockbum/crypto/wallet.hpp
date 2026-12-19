@@ -2,6 +2,7 @@
 
 #include "blockbum/crypto/icrypto.hpp"
 #include "blockbum/crypto/standard_crypto.hpp"
+#include "blockbum/crypto/e2e_encryption.hpp"
 #include "blockbum/core/types.hpp"
 #include "blockbum/core/serializer.hpp"
 #include "blockbum/core/transaction.hpp"
@@ -165,12 +166,48 @@ private:
         s.write_bytes(id.secret_key());
         s.write_u64(id.created_at());
 
+        auto plaintext = s.take_data();
+        core::Hash256 key = derive_keystore_key();
+        uint8_t nonce_bytes[8]{};
+        detail::fill_os_csprng(nonce_bytes);
+        uint64_t nonce = 0;
+        std::memcpy(&nonce, nonce_bytes, sizeof(nonce));
+        auto ciphertext = E2EEncryptionEngine::encrypt(plaintext, key, nonce);
+        crypto_wipe(plaintext.data(), plaintext.size());
+        crypto_wipe(key.data(), key.size());
+
         std::ofstream out(wallet_file, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) {
             throw std::runtime_error("Failed to write keystore file: " + wallet_file.string());
         }
-        auto data = s.take_data();
-        out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        const uint8_t magic[4] = {'B', 'B', 'W', 'L'};
+        out.write(reinterpret_cast<const char*>(magic), 4);
+        out.write(reinterpret_cast<const char*>(nonce_bytes), 8);
+        out.write(reinterpret_cast<const char*>(ciphertext.data()), static_cast<std::streamsize>(ciphertext.size()));
+    }
+
+    core::Hash256 derive_keystore_key() const {
+        auto key_file = keystore_dir_ / ".keystore.key";
+        std::array<uint8_t, 32> raw{};
+        if (std::filesystem::exists(key_file)) {
+            std::ifstream kf(key_file, std::ios::binary);
+            if (kf.is_open()) {
+                kf.read(reinterpret_cast<char*>(raw.data()), 32);
+                if (kf.gcount() == 32) {
+                    auto derived = CryptoUtils::sha256(raw);
+                    crypto_wipe(raw.data(), raw.size());
+                    return derived;
+                }
+            }
+        }
+        detail::fill_os_csprng(raw);
+        std::ofstream kf(key_file, std::ios::binary | std::ios::trunc);
+        if (kf.is_open()) {
+            kf.write(reinterpret_cast<const char*>(raw.data()), 32);
+        }
+        auto derived = CryptoUtils::sha256(raw);
+        crypto_wipe(raw.data(), raw.size());
+        return derived;
     }
 
     void load_all() {
@@ -181,11 +218,23 @@ private:
                 std::ifstream in(entry.path(), std::ios::binary);
                 if (!in.is_open()) continue;
 
-                std::vector<uint8_t> buffer((std::istreambuf_iterator<char>(in)),
-                                             std::istreambuf_iterator<char>());
-                if (buffer.empty()) continue;
+                std::vector<uint8_t> raw((std::istreambuf_iterator<char>(in)),
+                                          std::istreambuf_iterator<char>());
+                if (raw.empty()) continue;
 
                 try {
+                    std::vector<uint8_t> buffer;
+                    if (raw.size() >= 12 && raw[0] == 'B' && raw[1] == 'B' && raw[2] == 'W' && raw[3] == 'L') {
+                        uint64_t nonce = 0;
+                        std::memcpy(&nonce, raw.data() + 4, 8);
+                        core::Hash256 key = derive_keystore_key();
+                        std::span<const uint8_t> ct(raw.data() + 12, raw.size() - 12);
+                        buffer = E2EEncryptionEngine::decrypt(ct, key, nonce);
+                        crypto_wipe(key.data(), key.size());
+                        if (buffer.empty()) continue;
+                    } else {
+                        buffer = std::move(raw);
+                    }
                     core::BinaryDeserializer d(buffer);
                     std::string alias = d.read_string();
                     auto pub_bytes = d.read_bytes();

@@ -48,8 +48,8 @@ inline constexpr uint32_t PROPOSER_FEE_SHARE_BPS = 8'000;
 /// 20% to Community Ecosystem Treasury
 inline constexpr uint32_t TREASURY_FEE_SHARE_BPS = 2'000;
 
-/// Protocol Community Treasury designated address
-inline const std::string COMMUNITY_TREASURY_ADDRESS = "bb1_community_treasury";
+/// Protocol Community Treasury designated address (valid bb1[0-9a-z] format)
+inline const std::string COMMUNITY_TREASURY_ADDRESS = "bb1communitytreasury0000000000000000000000";
 
 /// Minimum timelock in blocks before a treasury proposal can be executed
 inline constexpr uint64_t MIN_TREASURY_TIMELOCK_BLOCKS = 100;

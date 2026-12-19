@@ -154,21 +154,25 @@ public:
             }
         }
 
-        // Close peer connections first so workers unblock from recv()
+        // Close peer connections first so workers unblock from recv(), then join safely outside mutex
+        std::vector<std::thread> workers_to_join;
         {
             std::lock_guard<std::mutex> lock(peers_mutex_);
             for (auto& [id, peer] : peers_) {
                 close_socket(peer.sock);
                 peer.sock = INVALID_SOCKET_VAL;
                 if (peer.worker.joinable()) {
-                    peer.worker.detach();
+                    workers_to_join.push_back(std::move(peer.worker));
                 }
             }
             peers_.clear();
         }
+        for (auto& w : workers_to_join) {
+            if (w.joinable()) w.join();
+        }
 
         if (accept_thread_.joinable()) {
-            accept_thread_.detach();
+            accept_thread_.join();
         }
     }
 
@@ -203,25 +207,39 @@ public:
             return false;
         }
 
+        apply_socket_timeouts(sock);
         std::string peer_id = address;
         register_peer(peer_id, sock);
         return true;
     }
 
     void broadcast(std::span<const uint8_t> data) override {
-        std::lock_guard<std::mutex> lock(peers_mutex_);
-        for (auto& [id, peer] : peers_) {
-            send_raw(peer.sock, data);
+        std::vector<socket_t> targets;
+        {
+            std::lock_guard<std::mutex> lock(peers_mutex_);
+            targets.reserve(peers_.size());
+            for (const auto& [id, peer] : peers_) {
+                if (peer.sock != INVALID_SOCKET_VAL) {
+                    targets.push_back(peer.sock);
+                }
+            }
+        }
+        for (socket_t sock : targets) {
+            send_raw(sock, data);
         }
     }
 
     bool send_to(const PeerId& peer_id, std::span<const uint8_t> data) override {
-        std::lock_guard<std::mutex> lock(peers_mutex_);
-        auto it = peers_.find(peer_id);
-        if (it != peers_.end()) {
-            return send_raw(it->second.sock, data);
+        socket_t target = INVALID_SOCKET_VAL;
+        {
+            std::lock_guard<std::mutex> lock(peers_mutex_);
+            auto it = peers_.find(peer_id);
+            if (it != peers_.end()) {
+                target = it->second.sock;
+            }
         }
-        return false;
+        if (target == INVALID_SOCKET_VAL) return false;
+        return send_raw(target, data);
     }
 
     bool disconnect_peer(const PeerId& peer_id) override {
@@ -287,7 +305,22 @@ private:
         return true;
     }
 
+    static void apply_socket_timeouts(socket_t s) noexcept {
+#if defined(_WIN32)
+        DWORD timeout_ms = 15000;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
+#else
+        timeval tv{};
+        tv.tv_sec = 15;
+        tv.tv_usec = 0;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+    }
+
     void register_peer(const std::string& peer_id, socket_t sock) {
+        apply_socket_timeouts(sock);
         std::lock_guard<std::mutex> lock(peers_mutex_);
         if (peers_.find(peer_id) != peers_.end()) {
             close_socket(sock);

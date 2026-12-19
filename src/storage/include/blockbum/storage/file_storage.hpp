@@ -98,8 +98,20 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool last_load_corrupted() const noexcept { return corrupted_on_load_; }
+
 private:
+    static uint64_t fnv1a_64(const uint8_t* data, size_t len) noexcept {
+        uint64_t h = 14695981039346656037ULL;
+        for (size_t i = 0; i < len; ++i) {
+            h ^= data[i];
+            h *= 1099511628211ULL;
+        }
+        return h;
+    }
+
     void load_index() {
+        corrupted_on_load_ = false;
         if (!std::filesystem::exists(db_file_)) {
             std::filesystem::path tmp_file = db_file_.string() + ".tmp";
             if (std::filesystem::exists(tmp_file)) {
@@ -112,41 +124,52 @@ private:
         std::ifstream file(db_file_, std::ios::binary);
         if (!file.is_open()) return;
 
+        std::vector<uint8_t> raw((std::istreambuf_iterator<char>(file)),
+                                  std::istreambuf_iterator<char>());
+        if (raw.empty()) return;
+
+        // Verify "BBDB" integrity envelope (4B magic + body + 8B FNV-1a checksum) when present
+        size_t pos = 0;
+        size_t end_pos = raw.size();
+        if (raw.size() >= 12 && raw[0] == 'B' && raw[1] == 'B' && raw[2] == 'D' && raw[3] == 'B') {
+            uint64_t stored_crc = 0;
+            std::memcpy(&stored_crc, raw.data() + raw.size() - 8, 8);
+            uint64_t calc_crc = fnv1a_64(raw.data() + 4, raw.size() - 12);
+            if (stored_crc != calc_crc) {
+                memory_map_.clear();
+                corrupted_on_load_ = true;
+                return;
+            }
+            pos = 4;
+            end_pos = raw.size() - 8;
+        }
+
         // Detect corruption/truncation instead of silently swallowing half-written records
         constexpr uint32_t MAX_STORAGE_ENTRY_BYTES = 64U * 1024U * 1024U;
         memory_map_.clear();
-        while (file.peek() != EOF) {
+        while (pos < end_pos) {
+            if (end_pos - pos < 4) { memory_map_.clear(); corrupted_on_load_ = true; return; }
             uint32_t klen = 0;
-            if (!file.read(reinterpret_cast<char*>(&klen), sizeof(klen))) {
-                memory_map_.clear();
-                return;
+            std::memcpy(&klen, raw.data() + pos, 4);
+            pos += 4;
+            if (klen > MAX_STORAGE_ENTRY_BYTES || end_pos - pos < klen) {
+                memory_map_.clear(); corrupted_on_load_ = true; return;
             }
-            if (klen > MAX_STORAGE_ENTRY_BYTES) {
-                memory_map_.clear();
-                return;
-            }
-            std::string key(klen, '\0');
-            if (!file.read(key.data(), static_cast<std::streamsize>(klen))) {
-                memory_map_.clear();
-                return;
-            }
+            std::string key(reinterpret_cast<const char*>(raw.data() + pos), klen);
+            pos += klen;
 
+            if (end_pos - pos < 4) { memory_map_.clear(); corrupted_on_load_ = true; return; }
             uint32_t vlen = 0;
-            if (!file.read(reinterpret_cast<char*>(&vlen), sizeof(vlen))) {
-                memory_map_.clear();
-                return;
+            std::memcpy(&vlen, raw.data() + pos, 4);
+            pos += 4;
+            if (vlen > MAX_STORAGE_ENTRY_BYTES || end_pos - pos < vlen) {
+                memory_map_.clear(); corrupted_on_load_ = true; return;
             }
-            if (vlen > MAX_STORAGE_ENTRY_BYTES) {
-                memory_map_.clear();
-                return;
-            }
-            std::vector<uint8_t> val(vlen);
-            if (!file.read(reinterpret_cast<char*>(val.data()), static_cast<std::streamsize>(vlen))) {
-                memory_map_.clear();
-                return;
-            }
+            std::vector<uint8_t> val(raw.begin() + static_cast<ptrdiff_t>(pos),
+                                     raw.begin() + static_cast<ptrdiff_t>(pos + vlen));
+            pos += vlen;
 
-            memory_map_[key] = std::move(val);
+            memory_map_[std::move(key)] = std::move(val);
         }
     }
 
@@ -156,22 +179,32 @@ private:
         std::ofstream file(tmp_file, std::ios::binary | std::ios::trunc);
         if (!file.is_open()) return;
 
+        std::vector<uint8_t> body;
         for (const auto& [k, v] : memory_map_) {
             uint32_t klen = static_cast<uint32_t>(k.size());
-            file.write(reinterpret_cast<const char*>(&klen), sizeof(klen));
-            file.write(k.data(), static_cast<std::streamsize>(klen));
+            const uint8_t* kp = reinterpret_cast<const uint8_t*>(&klen);
+            body.insert(body.end(), kp, kp + 4);
+            body.insert(body.end(), k.begin(), k.end());
 
             uint32_t vlen = static_cast<uint32_t>(v.size());
-            file.write(reinterpret_cast<const char*>(&vlen), sizeof(vlen));
-            file.write(reinterpret_cast<const char*>(v.data()), static_cast<std::streamsize>(vlen));
+            const uint8_t* vp = reinterpret_cast<const uint8_t*>(&vlen);
+            body.insert(body.end(), vp, vp + 4);
+            body.insert(body.end(), v.begin(), v.end());
         }
+
+        const uint8_t magic[4] = {'B', 'B', 'D', 'B'};
+        uint64_t crc = fnv1a_64(body.data(), body.size());
+        file.write(reinterpret_cast<const char*>(magic), 4);
+        if (!body.empty()) {
+            file.write(reinterpret_cast<const char*>(body.data()), static_cast<std::streamsize>(body.size()));
+        }
+        file.write(reinterpret_cast<const char*>(&crc), 8);
         file.flush();
         file.close();
 
         std::error_code ec;
         std::filesystem::rename(tmp_file, db_file_, ec);
         if (ec) {
-            // Fallback for Windows overwrite semantics when rename fails across open handles
             ec.clear();
             std::filesystem::copy_file(tmp_file, db_file_, std::filesystem::copy_options::overwrite_existing, ec);
             std::filesystem::remove(tmp_file, ec);
@@ -181,6 +214,7 @@ private:
     std::filesystem::path base_dir_;
     std::filesystem::path db_file_;
     bool is_open_{false};
+    bool corrupted_on_load_{false};
     mutable std::mutex mutex_;
     std::unordered_map<std::string, std::vector<uint8_t>> memory_map_;
 };

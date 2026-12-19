@@ -145,6 +145,12 @@ public:
             if (!crypto_engine_->verify(preimage, coinbase_or_proposer_tx.signature, key_it->second)) {
                 return false;
             }
+            // Enforce previous_hash header binding inside signed proposer payload
+            std::string expected_bind = "BBUM_POA:" + core::to_hex(block.header.previous_hash);
+            std::string actual_payload(coinbase_or_proposer_tx.payload.begin(), coinbase_or_proposer_tx.payload.end());
+            if (actual_payload != expected_bind) {
+                return false;
+            }
         }
 
         return true;
@@ -294,11 +300,18 @@ public:
             return current_diff;
         }
 
+        uint64_t now_s = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
         for (core::BlockHeight boundary = retarget_interval_; boundary < height; boundary += retarget_interval_) {
             core::BlockHeight start_h = (boundary > retarget_interval_) ? (boundary - retarget_interval_ + 1) : 1;
             auto parent_blk = get_block_by_height(boundary);
             auto start_blk = get_block_by_height(start_h);
             if (!parent_blk.has_value() || !start_blk.has_value()) {
+                break;
+            }
+            // Ignore future-dated timestamps beyond MAX_FUTURE_BLOCK_TIME_S during retarget calculation
+            if (parent_blk->header.timestamp > now_s + 7200ULL) {
                 break;
             }
             current_diff = adjust_difficulty_step(current_diff, *parent_blk, *start_blk);

@@ -52,6 +52,20 @@ public:
         coordinator_ = std::move(coordinator);
     }
 
+    void set_auth_token(std::string token) {
+        auth_token_ = std::move(token);
+    }
+
+    [[nodiscard]] bool is_authorized(const std::string& presented_token) const noexcept {
+        if (auth_token_.empty()) return true;
+        if (presented_token.size() != auth_token_.size()) return false;
+        unsigned char diff = 0;
+        for (size_t i = 0; i < auth_token_.size(); ++i) {
+            diff |= static_cast<unsigned char>(presented_token[i] ^ auth_token_[i]);
+        }
+        return diff == 0;
+    }
+
     // ========================================================================
     // 1. JSON-RPC 2.0 Request Dispatcher
     // ========================================================================
@@ -460,10 +474,28 @@ private:
         return "{\"jsonrpc\":\"2.0\",\"result\":" + result_json + ",\"id\":" + (id.empty() ? "1" : id) + "}";
     }
 
+    static std::string escape_json(const std::string& s) {
+        std::string out;
+        out.reserve(s.size());
+        for (char c : s) {
+            switch (c) {
+                case '\"': out += "\\\""; break;
+                case '\\': out += "\\\\"; break;
+                case '\n': out += "\\n"; break;
+                case '\r': out += "\\r"; break;
+                case '\t': out += "\\t"; break;
+                default:
+                    if (static_cast<unsigned char>(c) >= 0x20) out.push_back(c);
+                    break;
+            }
+        }
+        return out;
+    }
+
     static std::string format_error_response(const std::string& id, JsonRpcErrorCode code, const std::string& msg) {
         std::ostringstream ss;
         ss << "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":" << static_cast<int>(code)
-           << ",\"message\":\"" << msg << "\"},\"id\":" << (id.empty() ? "1" : id) << "}";
+           << ",\"message\":\"" << escape_json(msg) << "\"},\"id\":" << (id.empty() ? "1" : id) << "}";
         return ss.str();
     }
 
@@ -503,6 +535,8 @@ private:
             return 0;
         }
     }
+
+    std::string auth_token_;
 };
 
 } // namespace blockbum::rpc
