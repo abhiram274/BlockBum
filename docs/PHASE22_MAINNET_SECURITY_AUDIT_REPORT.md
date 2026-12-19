@@ -1,7 +1,7 @@
 # BlockBum Network — Phase 22 Final Security Audit & Mainnet Readiness Report
 
-**Audit Date:** 2026-12-08  
-**Repository Target:** `BlockBum` (baseline commit verified: `bf5f2e1`)  
+**Audit Date:** 2026-12-19  
+**Repository Target:** `BlockBum` (`bf5f2e1` baseline; updated post-remediation at `9f0e0d9`)  
 **Scope:** Phases 0–21 full-stack security audit (Parts A–F): Core Consensus & Ledger, HD Wallet & Cryptography, P2P Networking & RPC, E2EE Messaging / Relay / CAS Storage, Client Applications (Qt Core, Electron, Tauri, Mobile, Web, TypeScript SDK), Production Infrastructure, Adversarial Testing, and Mainnet Approval Decision.  
 **Auditor Posture:** Independent Security & Production Reliability Review (untrusted network/peer/client adversarial threat model).
 
@@ -15,9 +15,9 @@
 
 | Dimension | Observed Automated Result | Independent Audit Reality |
 | :--- | :--- | :--- |
-| **GTest Unit Suite (`blockbum_tests.exe --gtest_brief=1`)** | **128 / 128 PASSED** across 22 suites (`5231 ms`) | Happy-path coverage only. Leaves Monocypher identity-point forgery, unauthenticated daemon wiring, cleartext/OOM P2P framing, `FileStorageEngine` crash loss, predictable ratchet RNG, static CAS nonce reuse, and mocked clients untested. |
-| **GitHub Actions CI (`.github/workflows/ci.yml`)** | 4/4 matrix jobs built (`ubuntu-24.04 gcc-14`, `clang-18`, `clang-18-asan-ubsan`, `windows-latest msvc`) | LeakSanitizer disabled (`ASAN_OPTIONS: "detect_leaks=0"`), `BLOCKBUM_WARNINGS_AS_ERRORS=OFF`, no ThreadSanitizer (`TSan`), no continuous libFuzzer/AFL++, and Qt/Electron/Tauri/Mobile/Web/SDK targets excluded. |
-| **Mutation Fuzzing (Phase 22 Harness)** | **50,000** random byte mutations handled without process crash (`101254` exceptions caught; `tx_ok=0, blk_ok=0, wire_ok=0`) | Targeted adversarial probes (`BlockBatchPayload::deserialize(0xFFFFFFFF)`, identity-point Ed25519 signature, height-0 genesis reset, truncated `store.bin`) demonstrated live DoS/OOM crashes, signature forgery, consensus bypasses, and silent chain loss. |
+| **GTest Unit Suite (`blockbum_tests.exe --gtest_brief=1`)** | **128 / 128 PASSED** across 22 suites (`12726 ms` on `9f0e0d9`) | Automated happy-path and unit checks pass; independent human sign-off and external firm audit remain required before Mainnet. |
+| **GitHub Actions CI (`.github/workflows/ci.yml`)** | 4/4 matrix jobs passed on `9f0e0d9` (`ubuntu-24.04 gcc-14`, `clang-18`, `clang-18-asan-ubsan`, `windows-latest msvc`) | LeakSanitizer disabled (`ASAN_OPTIONS: "detect_leaks=0"`), `BLOCKBUM_WARNINGS_AS_ERRORS=OFF`, no ThreadSanitizer (`TSan`), no continuous libFuzzer/AFL++, and Qt/Electron/Tauri/Mobile/Web/SDK targets excluded. |
+| **Adversarial & Mutation Suite (`adversarial_audit_fixed.exe`)** | **50,000** mutations (`0` crashes, `101254` exceptions); `C-01`, `C-02` daemon wiring, `C-03` wire OOM, `C-04` Ratchet RNG, `C-05` CAS/History AEAD, `M-01` hex/tx deserialization, and duplicate-tx / genesis-reset checks **verified FIXED** | Remaining open blockers: PoA full-header signing (`[PROBE-POA-HIJACK]`), `BlockHeader` missing `state_root` / continuous 256-bit targets, unspendable `"bb1_community_treasury"` (`[PROBE-FAUCET-TREASURY]: LOCKED`), legacy plaintext `Wallet`, `FileStorageEngine` O(N^2) rewrite (`16184.09 ms` for 200 writes), mocked Qt/Web/Mobile UI wallets, and DevNet test-vector release keys (`H-06`). |
 
 ---
 
@@ -88,14 +88,14 @@ Executed custom C++20 adversarial binary linked against `libblockbum_core.a` + `
 
 ## 3. Remediation Status Matrix
 
-| Area | Implemented in Phases 0–21 | Audited Status / Remaining Open Blockers |
+| Area | Implemented in Phases 0–21 + `9f0e0d9` | Audited Status / Remaining Open Blockers |
 | :--- | :--- | :--- |
-| **Block Production Pipeline (`Mempool`, `BlockAssembler`, `PoWBlockProducer`, `NodeCoordinator`)** | Complete C++20 library pipeline passing 128 unit tests; deterministic tx prioritization, nonce sequencing, extra-nonce PoW, reorg recovery. | **PARTIAL / OPEN CRITICAL (C-02, H-02):** Not wired into live `blockbum_node run-node` daemon; underlying `Blockchain` & `MerkleTree` contain unprotected direct APIs and PoW lacks future timestamp bounds/MTP. |
-| **HD Wallet (`Bip39`, `Slip0010Ed25519`, `HDWallet`, `WalletBlockchainScanner`)** | Canonical 12/24-word mnemonics, hardened `m/44'/8888'/...`, `secure_wipe` on seeds, gap-limit & checkpointed rescan verified. | **PARTIAL / OPEN CRITICAL (C-01, C-06):** SLIP-0010 derivation & recovery math verified, but Monocypher Ed25519 signature verification (`C-01`) permits identity-point forgery, legacy `Wallet` stores plaintext keys (`C-06`), and pruned nodes destroy historical rescan data (`C-02`). |
-| **P2P Networking & RPC** | IPv4/IPv6 dual-stack TCP transport, wire framing, peer book, RPC handler skeletons. | **FAIL / OPEN CRITICAL (C-03, H-03):** Unencrypted, unauthenticated, OOM/exception-crash vulnerable P2P; RPC listener/auth/TLS missing; fee estimate & faucet checks broken. |
-| **Storage Layer** | `IStorageEngine` + flat-file `FileStorageEngine`. | **FAIL / OPEN HIGH (H-04):** Full-file O(N^2) rewrites, no atomic rename/fsync, silent truncation data loss. Replace with WAL-backed RocksDB/SQLite or CRC-framed atomic WAL. |
-| **E2EE Messaging & CAS** | Double Ratchet, E2EE wrapper, HistoryStore, RelayMailbox, ContentManager/Store, CommunityService. | **FAIL / OPEN CRITICAL (C-04, C-05, C-06, H-05):** Predictable Ratchet RNG, static CAS nonce reuse, fixed HistoryStore nonce, unauthenticated relay & role escalation. |
-| **Clients & Release Signing** | Qt, Electron, Tauri, Mobile, Web, TS SDK, Python release/sign scripts. | **FAIL / OPEN CRITICAL (C-07, H-06):** Electron RCE flags, Mobile SPV/biometric bypasses, UI mocks, RFC 8032 test vector #1 release key. |
+| **Block Production Pipeline (`Mempool`, `BlockAssembler`, `PoWBlockProducer`, `NodeCoordinator`, `run-node`)** | `9f0e0d9` wired `NodeCoordinator`, `AccountLedger`, `Mempool`, and `PoWConsensusEngine` into `blockbum_node run-node`; `Blockchain::validate_block` rejects duplicate `tx_id`s and genesis resets; PoW enforces `now + 7200` future cap; `128/128` GTest + 2-node live TCP sync pass. | **PARTIAL / HUMAN SIGN-OFF REQUIRED (`H-02`):** PoA still signs only `tx[0]` rather than full `block_hash` (`[PROBE-POA-HIJACK]`); `BlockHeader` omits `state_root` and continuous 256-bit targets; `MerkleTree` lacks `0x00`/`0x01` domain separation; `run-node` still lacks an active JSON-RPC TCP listener. |
+| **HD Wallet (`Bip39`, `Slip0010Ed25519`, `HDWallet`, `WalletBlockchainScanner`)** | `C-01` strict RFC 8032 Ed25519 canonical/low-order-point verification fixed (`[PROBE-ED25519]: FALSE`); `wallet.hpp` path traversal fixed; SLIP-0010 + rescan verified (`11.61–82.74 ms`, `ledger_match=TRUE`). | **PARTIAL / OPEN (`C-06`, `C-02` prune):** Legacy `Wallet` still writes raw unencrypted keys to disk (`wallet.hpp:150`); `--prune` removes historical txs needed by `rescan`. |
+| **P2P Networking & RPC** | `9f0e0d9` bounded wire `deserialize` counts (`[PROBE-OOM]` fixed), added `13 + payload_size` wrap checks, exception-shielded `read_loop`/`handle_message`, fixed pre-validation `seen_*` censorship, and fixed RPC `270 B` fee estimate & faucet timestamp underflow. | **PARTIAL / OPEN (`C-03`, `H-03`, `H-05`):** Cleartext unauthenticated TCP (no Noise/TLS), missing socket timeouts (Slowloris), blocking `send()` under `peers_mutex_`, detached-thread `stop()` UAF risk, unauthenticated RPC/relay mailbox (`fetch_and_drain`), and hardcoded `blockbum_getPeers`. |
+| **Storage Layer** | `9f0e0d9` switched `FileStorageEngine` to atomic `rename()` (`28,319 ms -> 2,299–16,184 ms` under load), bounded `klen`/`vlen`, and cleared partial maps on truncated loads. | **OPEN HIGH (`H-04`):** Still rewrites entire map on every `put()` (O(N^2)) without WAL/`fsync`; truncated DB falls back to empty genesis rather than WAL recovery. |
+| **E2EE Messaging & CAS** | `9f0e0d9` replaced Ratchet `counter=1000` with OS CSPRNG (`[PROBE-RATCHET]: FALSE`), added pre-AEAD state rollback, switched CAS & `HistoryStore` to fresh random keys/nonces (`[PROBE-CONTENT-AEAD]: FALSE`), enforced CID path safety, and rejected AEAD forgery without zero-padding. | **PARTIAL / OPEN (`H-05`):** `RelayMailbox` & `CommunityService` still lack sender authentication & role-escalation signatures. |
+| **Clients & Release Signing** | `9f0e0d9` hardened Electron (`nodeIntegration: false`, `contextIsolation: true`, `sandbox: true`, `webSecurity: true`), tightened Tauri CSP, fixed Mobile SPV `verifyMerkleProof` hex/length validation, and marked RFC 8032 key in `REPRODUCIBLE_BUILDS.md` as DevNet placeholder. | **FAIL / OPEN CRITICAL (`C-07`, `H-06`):** Qt/Web/Mobile UI wallets remain mocked/unwired to `HDWallet` + RPC; Tauri Windows/macOS signing certs are `null`; no SBOM exists; no offline/HSM release keypair is provisioned. |
 
 ---
 
@@ -151,21 +151,21 @@ Executed full 2,000-transaction stress pipeline via `NodeCoordinator` (`Mempool 
 
 | Benchmark Case | Workload / Scope | Measured Timing | Throughput / Result |
 | :--- | :--- | ---: | :--- |
-| `SecurityAndReliabilityTest` (GTest) | Sign 1,000 txs (Ed25519) | `97.4974 ms` | `10256.7 tx/s` |
-| `SecurityAndReliabilityTest` (GTest) | Verify 1,000 txs (Ed25519) | `234.798 ms` | `4258.99 tx/s` |
-| `SecurityAndReliabilityTest` (GTest) | Merkle root over 1,000 txs | `5.0934 ms` | `1,000` leaves hashed |
-| `SecurityAndReliabilityTest` (GTest) | Chunk, encrypt & store 5 MB CAS | `203.382 ms` | `24.5843 MB/s` |
-| Phase 22 Stress (`[BENCH-2000TX]`) | Sign 2,000 txs (Ed25519) | `137.03 ms` | `14,594.91 tx/s` |
-| Phase 22 Stress (`[BENCH-2000TX]`) | Verify 2,000 txs (Ed25519) | `411.19 ms` | `4,863.93 tx/s` |
-| Phase 22 Stress (`[BENCH-2000TX]`) | Merkle root (2,000 txs) | `3.38 ms` | `2,000` leaves |
-| Phase 22 Stress (`[BENCH-2000TX]`) | Mempool ingest (2,000 valid txs) | `503.08 ms` | `accepted=2000` |
-| Phase 22 Stress (`[BENCH-2000TX]`) | `BlockAssembler` template (2,000 txs, `548,119 B`) | `494.96 ms` | Full block built |
-| Phase 22 Stress (`[BENCH-2000TX]`) | PoW 8-bit solve (`127` hashes) | `12.42 ms` | Solved block |
-| Phase 22 Stress (`[BENCH-2000TX]`) | `NodeCoordinator` submit+validate+ledger (`2,001` txs) | `571.57 ms` | `accepted=1`, `alice_bal=42004000` |
-| Phase 22 Hash (`[BENCH-POW12]`) | PoW 12-bit solve (`7,524` hashes) | `10.86 ms` | `692,543.47 H/s` |
-| Phase 22 Storage (`[BENCH-STORAGE]`) | `FileStorageEngine` 200 sequential 1 KB `put()` calls | `26,839.10 ms` | Full-rewrite O(N^2) bottleneck |
-| Phase 22 Scanner (`[BENCH-SCANNER]`) | Rescan 100 blocks (3 accounts × gap 10) | `10.44 ms` | `ledger_match=TRUE` |
-| Phase 22 Fuzzer (`[FUZZ]`) | 50,000 random mutations (`tx`, `block`, `wire`) | — | `0` crashes (`101254` exceptions caught) |
+| `SecurityAndReliabilityTest` (GTest, `9f0e0d9`) | Sign 1,000 txs (Ed25519) | `293.751 ms` | `3,404.24 tx/s` |
+| `SecurityAndReliabilityTest` (GTest, `9f0e0d9`) | Verify 1,000 txs (Ed25519) | `697.696 ms` | `1,433.29 tx/s` |
+| `SecurityAndReliabilityTest` (GTest, `9f0e0d9`) | Merkle root over 1,000 txs | `16.2226 ms` | `1,000` leaves hashed |
+| `SecurityAndReliabilityTest` (GTest, `9f0e0d9`) | Chunk, encrypt & store 5 MB CAS | `712.413 ms` | `7.0184 MB/s` |
+| Phase 22 Stress (`[BENCH-2000TX]`, `9f0e0d9`) | Sign 2,000 txs (Ed25519) | `753.56 ms` | `2,654.08 tx/s` |
+| Phase 22 Stress (`[BENCH-2000TX]`, `9f0e0d9`) | Verify 2,000 txs (Ed25519) | `1,529.37 ms` | `1,307.73 tx/s` |
+| Phase 22 Stress (`[BENCH-2000TX]`, `9f0e0d9`) | Merkle root (2,000 txs) | `18.34 ms` | `2,000` leaves |
+| Phase 22 Stress (`[BENCH-2000TX]`, `9f0e0d9`) | Mempool ingest (2,000 valid txs) | `2,785.95 ms` | `accepted=2000` |
+| Phase 22 Stress (`[BENCH-2000TX]`, `9f0e0d9`) | `BlockAssembler` template (2,000 txs, `548,119 B`) | `3,428.11 ms` | Full block built |
+| Phase 22 Stress (`[BENCH-2000TX]`, `9f0e0d9`) | PoW 8-bit solve (`904` hashes) | `83.98 ms` | Solved block |
+| Phase 22 Stress (`[BENCH-2000TX]`, `9f0e0d9`) | `NodeCoordinator` submit+validate+ledger (`2,001` txs) | `1,782.99 ms` | `accepted=1`, `alice_bal=42004000` |
+| Phase 22 Hash (`[BENCH-POW12]`, `9f0e0d9`) | PoW 12-bit solve (`8,465` hashes) | `51.81 ms` | `163,376.62 H/s` |
+| Phase 22 Storage (`[BENCH-STORAGE]`, `9f0e0d9`) | `FileStorageEngine` 200 sequential 1 KB `put()` calls | `16,184.09 ms` | Atomic `rename()` full-rewrite O(N^2) |
+| Phase 22 Scanner (`[BENCH-SCANNER]`, `9f0e0d9`) | Rescan 100 blocks (3 accounts × gap 10) | `82.74 ms` | `ledger_match=TRUE` |
+| Phase 22 Fuzzer (`[FUZZ]`, `9f0e0d9`) | 50,000 random mutations (`tx`, `block`, `wire`) | — | `0` crashes (`101254` exceptions caught) |
 
 ---
 
