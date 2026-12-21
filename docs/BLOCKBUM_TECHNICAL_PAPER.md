@@ -1,7 +1,6 @@
 # BlockBum: Peer-to-Peer Digital Cash and Private Encrypted Communication
 
 **Author:** Abhiram (Founder, BlockBum Network)  
-**Edition:** Pre-Launch Protocol Paper (`BlockBum Core v0.2.0` / `c1df1ce`)  
 **Date:** December 21, 2026
 
 ---
@@ -32,7 +31,7 @@ BlockBum solves those problems with one C++20 core protocol:
 
 ## 2. How the System Is Structured
 
-BlockBum keeps consensus, wallet cryptography, networking, and storage cleanly separated. Clients and UIs never invent their own rules—everything authoritative runs inside the C++20 node (`NodeCoordinator`).
+BlockBum keeps consensus, wallet cryptography, networking, and storage cleanly separated. Clients and UIs never invent their own rules. Everything authoritative runs inside the C++20 node (`NodeCoordinator`).
 
 ```mermaid
 flowchart TB
@@ -74,7 +73,7 @@ flowchart TB
 Three design rules hold this architecture together:
 1. **Miners don't hand-pick transactions.** `BlockAssembler` automatically chooses valid, highest-value transactions from `Mempool`, and `PoWBlockProducer` / `PoABlockProducer` simply seal whatever template it produces.
 2. **State changes are all-or-nothing.** `AccountLedger::apply_block` clones the ledger into a sandbox first. If even one signature, nonce, or coinbase reward is wrong, the whole block is discarded with zero side effects.
-3. **Every node verifies for itself.** Incoming blocks and transactions over P2P are checked independently by `NodeCoordinator`—peers are never trusted on faith.
+3. **Every node verifies for itself.** Incoming blocks and transactions over P2P are checked independently by `NodeCoordinator`, so peers are never trusted on faith.
 
 ---
 
@@ -318,7 +317,7 @@ $$\text{Subsidy}(H) = \left\lfloor \frac{50 \times 10^6}{2^{\lfloor H / 210{,}00
 
 ## 8. Encrypted Messaging & Content-Addressed Storage
 
-* **Double Ratchet Chat (`DoubleRatchetSession`):** Ephemeral `X25519` keys come directly from the OS CSPRNG, and Poly1305 AEAD verification must pass *before* advancing ratchet state—so forged packets cannot desynchronize a chat session.
+* **Double Ratchet Chat (`DoubleRatchetSession`):** Ephemeral `X25519` keys come directly from the OS CSPRNG, and Poly1305 AEAD verification must pass *before* advancing ratchet state, so forged packets cannot desynchronize a chat session.
 * **Encrypted Chat History (`HistoryStore`):** Saved under `"BHS2"` framing with a fresh random 64-bit nonce on every write.
 * **Content-Addressed Storage (`ContentManager` & `ContentStore`):** Each uploaded file gets its own random 256-bit key, chunks are bound to `cid_sha256_<hash>` (preventing path traversal and hash substitution), and corrupted decryptions fail explicitly instead of padding zeros.
 
