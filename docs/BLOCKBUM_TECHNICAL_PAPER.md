@@ -361,3 +361,7 @@ BlockBum shows that a single C++20 codebase can deliver Bitcoin-inspired Proof-o
 4. SatoshiLabs, *"SLIP-0010: Universal private key derivation from master private key,"* 2016.
 5. T. Perrin & M. Marlinspike, *"The Double Ratchet Algorithm,"* 2016.
 6. BlockBum Core Specifications (`docs/protocol/v1/`, `docs/CONSENSUS_DECISION.md`, `docs/PHASE22_MAINNET_SECURITY_AUDIT_REPORT.md`).
+
+---
+
+**Note:** Used AI to draft this research Paper.
