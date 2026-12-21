@@ -364,4 +364,4 @@ BlockBum shows that a single C++20 codebase can deliver Bitcoin-inspired Proof-o
 
 ---
 
-**Note:** Used AI to draft this research Paper.
+**Note:** Used AI to draft this technical paper.
