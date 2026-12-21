@@ -316,7 +316,7 @@ flowchart TB
 ### Phase 21: Block Production, Mining Pipeline & HD Wallet Recovery [COMPLETED]
 * **Status**: Completed (Full transaction validation & eviction mempool; consensus-independent deterministic `BlockAssembler` & `BlockTemplate`; cancellable PoW mining producer with extra-nonce cycling & chain-aware difficulty retargeting; PoA Ed25519 proposer validation; synchronized `NodeCoordinator` reorg ledger & mempool recovery; P2P orphan handling & RPC production endpoints; canonical BIP-39 12/24-word mnemonics & SLIP-0010 Ed25519 `m/44'/8888'/account'/change'/index'` HD wallet; account-based blockchain scanner with snapshot checkpoints, interrupted resume, gap-limit discovery, and reorg rewind).
 * **Deliverables**:
-  * Complete specification & audit report in [docs/PHASE21_BLOCK_PRODUCTION_AND_HD_WALLET.md](PHASE21_BLOCK_PRODUCTION_AND_HD_WALLET.md).
+  * Complete specification & audit report in [docs/BLOCK_PRODUCTION_AND_HD_WALLET.md](BLOCK_PRODUCTION_AND_HD_WALLET.md).
   * Core pipeline modules: `mempool.hpp`, `block_assembler.hpp`, `block_producer.hpp`, `node_coordinator.hpp`, `wallet_scanner.hpp`.
   * Cryptography & HD wallet modules: `bip39_wordlist.hpp`, `bip39.hpp`, `hd_wallet.hpp`.
   * Automated verification suites: `tests/unit/test_block_production.cpp` and `tests/unit/test_hd_wallet_recovery.cpp`.
@@ -324,7 +324,7 @@ flowchart TB
 ### Phase 22: Final Security Audit & Mainnet Readiness Assessment [COMPLETED — NO-GO]
 * **Status**: Completed Independent Audit — **Formal Verdict: NO-GO for Mainnet Launch** (Separates happy-path `128/128` GTest pass results from adversarial security readiness; identifies `7` Critical, `6` High, `4` Medium, and `3` Low findings blocking launch across Ed25519 identity-point verification, live `run-node` coordinator wiring, P2P OOM/timeout/cleartext framing, Double Ratchet/CAS nonce reuse, non-atomic storage, mocked clients, and test-vector release keys; requires mandatory human review before applying consensus, cryptographic, or monetary-policy fixes).
 * **Deliverables**:
-  * Formal Mainnet Readiness & Vulnerability Report in [docs/PHASE22_MAINNET_SECURITY_AUDIT_REPORT.md](PHASE22_MAINNET_SECURITY_AUDIT_REPORT.md).
+  * Formal Mainnet Readiness & Vulnerability Report in [docs/MAINNET_SECURITY_AUDIT_REPORT.md](MAINNET_SECURITY_AUDIT_REPORT.md).
   * Phase 22 adversarial stress/differential findings & hardware benchmarks documented in Section 8 of the audit report.
 
 
