@@ -293,6 +293,22 @@ public:
         return derive_address(account, change, next_idx);
     }
 
+    [[nodiscard]] uint32_t next_index(uint32_t account = 0, uint32_t change = 0) const {
+        auto it = next_index_by_account_change_.find(std::make_pair(account, change));
+        return (it != next_index_by_account_change_.end()) ? it->second : 0U;
+    }
+
+    void set_next_index(uint32_t account, uint32_t change, uint32_t next_idx) {
+        next_index_by_account_change_[std::make_pair(account, change)] = next_idx;
+    }
+
+    /// Export raw 64-byte master seed strictly for authenticated encrypted vault persistence.
+    /// Caller MUST wipe the returned array immediately after encrypting.
+    [[nodiscard]] std::optional<std::array<uint8_t, 64>> export_master_seed_for_vault() const {
+        if (!is_unlocked_) return std::nullopt;
+        return master_seed_;
+    }
+
     /// Pre-derive lookahead window [start_index .. start_index + gap_limit - 1]
     void ensure_lookahead(uint32_t account, uint32_t change, uint32_t start_index, uint32_t gap_limit) {
         for (uint32_t i = 0; i < gap_limit; ++i) {

@@ -7,6 +7,9 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 
+#include <vector>
+#include "blockbum/core/wallet_scanner.hpp"
+
 namespace blockbum::qt {
 
 class OverviewPage : public QWidget {
@@ -22,6 +25,8 @@ signals:
 public slots:
     void updateBalance(double confirmed, double unconfirmed);
     void updateNodeStatus(uint64_t height, int peers);
+    void setPrimaryAddress(const QString& address);
+    void setTransactionHistory(const std::vector<core::WalletTxRecord>& records);
 
 private:
     void setupUi();

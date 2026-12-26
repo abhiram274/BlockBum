@@ -25,6 +25,8 @@
     "files": [
       "dist/**/*",
       "electron-main.js",
+      "preload.js",
+      "vault-service.js",
       "package.json"
     ],
     "win": {

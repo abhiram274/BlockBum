@@ -7,6 +7,7 @@
 #include "blockbum/core/serializer.hpp"
 #include "blockbum/core/account_ledger.hpp"
 #include "blockbum/crypto/hd_wallet.hpp"
+#include "blockbum/crypto/wallet_vault.hpp"
 #include "blockbum/storage/istorage.hpp"
 #include <algorithm>
 #include <atomic>
@@ -171,6 +172,7 @@ struct RescanOptions {
     std::optional<ledger::StateSnapshot> verified_checkpoint_snapshot{std::nullopt};
     const std::atomic<bool>* cancel_flag{nullptr};
     std::string checkpoint_storage_key{"wallet_rescan_checkpoint_v1"};
+    std::vector<std::string> extra_watch_addresses{};
 };
 
 struct RescanResult {
@@ -309,16 +311,23 @@ public:
                 const auto& tx = blk.transactions[i];
                 bool is_cb = (h > 0 && i == 0 && ledger::AccountLedger::is_coinbase_or_proposer_tx(tx, h, tx.sender));
 
-                // Check incoming / reward recipient against derived wallet addresses
+                // Check incoming / reward recipient against derived wallet addresses or extra watch addresses
                 if (auto rec_info = wallet.find_address_info(tx.recipient); rec_info.has_value() && tx.amount > 0) {
                     WalletTxDirection dir = is_cb ? WalletTxDirection::BlockReward : WalletTxDirection::Incoming;
                     record_discovered_tx(blk, tx, *rec_info, dir, tx.sender, wallet, options, discovered_max_account);
+                } else if (tx.amount > 0 && is_extra_watched(tx.recipient, options)) {
+                    crypto::DerivedAddressInfo watch_info{0U, 0U, 0U, "legacy", tx.recipient, {}};
+                    WalletTxDirection dir = is_cb ? WalletTxDirection::BlockReward : WalletTxDirection::Incoming;
+                    record_discovered_tx(blk, tx, watch_info, dir, tx.sender, wallet, options, discovered_max_account);
                 }
 
                 // Check outgoing sender (exclude system/coinbase pseudo-senders unless normal spend)
                 if (!is_cb) {
                     if (auto send_info = wallet.find_address_info(tx.sender); send_info.has_value()) {
                         record_discovered_tx(blk, tx, *send_info, WalletTxDirection::Outgoing, tx.recipient, wallet, options, discovered_max_account);
+                    } else if (is_extra_watched(tx.sender, options)) {
+                        crypto::DerivedAddressInfo watch_info{0U, 0U, 0U, "legacy", tx.sender, {}};
+                        record_discovered_tx(blk, tx, watch_info, WalletTxDirection::Outgoing, tx.recipient, wallet, options, discovered_max_account);
                     }
                 }
             }
@@ -345,6 +354,36 @@ public:
         }
         res.total_wallet_balance = sum_bal;
         res.discovered_used_addresses = used_cnt;
+        return res;
+    }
+
+    /// Scan chain into an unlocked WalletVault (covers both HD addresses and migrated legacy keys)
+    [[nodiscard]] RescanResult rescan_vault(
+        const Blockchain& chain,
+        crypto::WalletVault& vault,
+        const RescanOptions& options = {}) {
+
+        RescanResult res;
+        if (!vault.is_unlocked() || vault.hd_wallet() == nullptr) {
+            res.error = "WalletVault is locked or has no HD seed";
+            return res;
+        }
+
+        RescanOptions effective = options;
+        for (const auto& leg : vault.legacy_keys()) {
+            effective.extra_watch_addresses.push_back(leg.address);
+        }
+
+        res = rescan(chain, *vault.hd_wallet(), effective);
+        if (res.error.empty()) {
+            std::map<std::string, bool> used_map;
+            for (const auto& [addr, st] : checkpoint_.address_states) {
+                if (st.is_used) {
+                    used_map[addr] = true;
+                }
+            }
+            vault.update_after_rescan(res.last_scanned_height, checkpoint_.last_scanned_hash, used_map);
+        }
         return res;
     }
 
@@ -485,6 +524,14 @@ private:
             sum.index = info.index;
             checkpoint_.address_states[info.address] = std::move(sum);
         }
+        for (const auto& extra_addr : opts.extra_watch_addresses) {
+            if (checkpoint_.address_states.find(extra_addr) == checkpoint_.address_states.end()) {
+                AccountRecoverySummary sum;
+                sum.address = extra_addr;
+                sum.derivation_path = "legacy";
+                checkpoint_.address_states[extra_addr] = std::move(sum);
+            }
+        }
 
         if (checkpoint_.has_snapshot_anchor && checkpoint_.anchor_snapshot.has_value()) {
             for (const auto& [addr, state] : checkpoint_.anchor_snapshot->accounts) {
@@ -616,6 +663,13 @@ private:
                 }
             }
         }
+    }
+
+    [[nodiscard]] static bool is_extra_watched(const std::string& addr, const RescanOptions& opts) {
+        for (const auto& w : opts.extra_watch_addresses) {
+            if (w == addr) return true;
+        }
+        return false;
     }
 
     std::shared_ptr<storage::IStorageEngine> storage_;

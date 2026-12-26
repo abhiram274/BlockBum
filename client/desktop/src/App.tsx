@@ -1,4 +1,6 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import { WalletWizardModal, WalletModalMode } from "./WalletWizardModal";
+import type { VaultPublicSummary } from "./vite-env";
 import {
   NodeStatus,
   WalletIdentity,
@@ -142,7 +144,7 @@ export const App: React.FC = () => {
     client_mode: "full_node"
   });
 
-  // Wallet Identities (Primary: Founder Abhiram)
+  // Wallet Identities (no plaintext seed words kept in UI state)
   const [identities, setIdentities] = useState<WalletIdentity[]>([
     {
       alias: "Abhiram (Founder)",
@@ -150,7 +152,7 @@ export const App: React.FC = () => {
       public_key: "0x4a91b2c3d4e5f67890abcdef1234567890abcdef1234567890abcdef12345678",
       balance_bum: 520.45,
       nonce: 5,
-      recovery_phrase: "quantum orbit velvet shield harvest galaxy matrix canyon summit thunder echo horizon",
+      recovery_phrase: "[Stored offline only — SLIP-0010 Ed25519]",
       created_at: "2026-11-01"
     },
     {
@@ -159,11 +161,19 @@ export const App: React.FC = () => {
       public_key: "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
       balance_bum: 1450.8,
       nonce: 42,
-      recovery_phrase: "solar crystal flame timber canyon whisper galaxy orbit summit matrix velvet thunder",
+      recovery_phrase: "[Stored offline only — SLIP-0010 Ed25519]",
       created_at: "2026-11-05"
     }
   ]);
   const [selectedIdentity, setSelectedIdentity] = useState<WalletIdentity>(identities[0]);
+  const [vaultStatus, setVaultStatus] = useState<VaultPublicSummary | null>(null);
+  const [walletModalMode, setWalletModalMode] = useState<WalletModalMode>(null);
+
+  useEffect(() => {
+    window.blockbumVault?.getStatus().then((st) => {
+      setVaultStatus(st);
+    }).catch(() => {});
+  }, []);
 
   // Transaction Ledger State
   const [transactions, setTransactions] = useState<TransactionRecord[]>([
@@ -401,6 +411,62 @@ export const App: React.FC = () => {
   // Handlers
   // ==========================================================================
 
+  const handleVaultUpdated = (summary: VaultPublicSummary, message: string) => {
+    setVaultStatus(summary);
+    if (summary.addresses && summary.addresses.length > 0) {
+      const mapped: WalletIdentity[] = summary.addresses.map((a) => ({
+        alias: a.label || a.derivationPath,
+        address: a.address,
+        public_key: `0x${a.publicKeyHex}`,
+        balance_bum: 0.0,
+        nonce: 0,
+        recovery_phrase: "[Encrypted offline HD seed — never persisted unencrypted]"
+      }));
+      setIdentities(mapped);
+      setSelectedIdentity(mapped[0]);
+    }
+    showToast(message);
+  };
+
+  const handleLockVault = async () => {
+    try {
+      await window.blockbumVault?.lock();
+      const st = await window.blockbumVault?.getStatus();
+      if (st) setVaultStatus(st);
+      showToast("Encrypted HD vault locked and keys wiped from memory.");
+    } catch {
+      showToast("Vault lock invoked.");
+    }
+  };
+
+  const handleCreateAccountPrompt = async () => {
+    if (!window.blockbumVault || !vaultStatus?.unlocked) {
+      setWalletModalMode(vaultStatus?.exists ? "unlock" : "create");
+      return;
+    }
+    const label = window.prompt("Enter new HD account label (e.g. Savings):", `Account ${vaultStatus.accounts.length}`);
+    if (!label) return;
+    try {
+      const res = await window.blockbumVault.createAccount({ label });
+      handleVaultUpdated(res.summary, `Derived new HD account '${res.account.label}' (${res.address.derivationPath})`);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : "Failed to derive account.");
+    }
+  };
+
+  const handleDeriveNextAddress = async () => {
+    if (!window.blockbumVault || !vaultStatus?.unlocked) {
+      setWalletModalMode(vaultStatus?.exists ? "unlock" : "create");
+      return;
+    }
+    try {
+      const res = await window.blockbumVault.deriveNextAddress({ account: 0, change: 0 });
+      handleVaultUpdated(res.summary, `Derived ${res.derived.derivationPath}: ${res.derived.address}`);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : "Failed to derive address.");
+    }
+  };
+
   const handleSetClientMode = (mode: ClientExecutionMode) => {
     setClientMode(mode);
     setNodeStatus((prev) => ({ ...prev, client_mode: mode }));
@@ -531,7 +597,7 @@ export const App: React.FC = () => {
     setChatInput("");
   };
 
-  const handleExecuteRpc = (e: React.FormEvent) => {
+  const handleExecuteRpc = async (e: React.FormEvent) => {
     e.preventDefault();
     const raw = rpcCommand.trim();
     if (!raw) return;
@@ -590,8 +656,21 @@ export const App: React.FC = () => {
     } else if (cmd === "getrawmempool") {
       res = JSON.stringify(transactions.filter((t) => t.status === "pending").map((t) => t.tx_id), null, 2);
     } else if (cmd === "getnewaddress") {
-      const newGenAddr = "bb1abhiram" + Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
-      res = JSON.stringify({ address: newGenAddr, label: parts[1] || "default" }, null, 2);
+      if (window.blockbumVault && vaultStatus?.unlocked) {
+        try {
+          const derived = await window.blockbumVault.deriveNextAddress({ account: 0, change: 0, label: parts[1] || "rpc" });
+          handleVaultUpdated(derived.summary, `Derived ${derived.derived.derivationPath}`);
+          res = JSON.stringify({
+            address: derived.derived.address,
+            derivation_path: derived.derived.derivationPath,
+            label: derived.derived.label
+          }, null, 2);
+        } catch (err: unknown) {
+          res = JSON.stringify({ error: err instanceof Error ? err.message : "Derivation failed" }, null, 2);
+        }
+      } else {
+        res = JSON.stringify({ error: "Create or unlock an encrypted HD vault first (SLIP-0010 derivation required)." }, null, 2);
+      }
     } else if (cmd === "getblockchaininfo") {
       res = JSON.stringify({
         chain: "main",
@@ -706,7 +785,15 @@ export const App: React.FC = () => {
             id: "file",
             name: "File",
             items: [
-              { label: "Backup Wallet (Recovery Phrase)...", action: () => setShowBackupModal(true) },
+              { label: "Create New HD Wallet...", action: () => setWalletModalMode("create") },
+              { label: "Restore from Recovery Phrase...", action: () => setWalletModalMode("restore_phrase") },
+              { label: "Unlock Encrypted Vault...", action: () => setWalletModalMode("unlock") },
+              { label: "Lock Vault", action: () => handleLockVault() },
+              { type: "separator" },
+              { label: "Export Encrypted Backup File...", action: () => setWalletModalMode("export_backup") },
+              { label: "Restore from Backup File...", action: () => setWalletModalMode("restore_backup") },
+              { label: "Wallet Security & Keys...", action: () => setShowBackupModal(true) },
+              { type: "separator" },
               { label: "Sign Message...", action: () => { setSignVerifyTab("sign"); setShowSignVerifyModal(true); } },
               { label: "Verify Message...", action: () => { setSignVerifyTab("verify"); setShowSignVerifyModal(true); } },
               { type: "separator" },
@@ -721,8 +808,9 @@ export const App: React.FC = () => {
               { label: "Execution Mode: SPV (Light)", action: () => handleSetClientMode("light_client") },
               { label: "Execution Mode: Pruned Node", action: () => handleSetClientMode("pruned_node") },
               { type: "separator" },
-              { label: "Encrypt Wallet...", action: () => alert("Wallet is already encrypted with AES-256-GCM.") },
-              { label: "Change Passphrase...", action: () => alert("Change passphrase dialog.") }
+              { label: "Backup Wallet (Encrypted Export)...", action: () => setWalletModalMode(vaultStatus?.unlocked ? "export_backup" : (vaultStatus?.exists ? "unlock" : "create")) },
+              { label: "Restore from Encrypted Backup...", action: () => setWalletModalMode("restore_backup") },
+              { label: "Change Wallet Password...", action: () => setWalletModalMode(vaultStatus?.unlocked ? "change_password" : "unlock") }
             ]
           },
           {
@@ -954,12 +1042,60 @@ export const App: React.FC = () => {
 
                 {/* Primary Address Box */}
                 <div style={{ marginTop: "12px", backgroundColor: "#F8FAFC", padding: "12px", borderRadius: "4px", border: "1px solid #E2E8F0" }}>
-                  <div style={{ fontSize: "12px", color: "#64748B", fontWeight: "bold", marginBottom: "4px" }}>
-                    Primary Receiving Address:
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
+                    <span style={{ fontSize: "12px", color: "#64748B", fontWeight: "bold" }}>
+                      Primary Receiving Address:
+                    </span>
+                    <span style={{ fontSize: "11px", fontWeight: "bold", color: vaultStatus?.unlocked ? "#059669" : "#D97706" }}>
+                      {vaultStatus?.unlocked
+                        ? `HD Vault Unlocked (${vaultStatus.fingerprint})`
+                        : vaultStatus?.exists
+                          ? "HD Vault Locked"
+                          : "HD Vault Not Initialized"}
+                    </span>
                   </div>
                   <div style={{ fontFamily: "monospace", fontSize: "13px", wordBreak: "break-all", color: "#0F172A", fontWeight: "bold" }}>
                     {selectedIdentity.address}
                   </div>
+                </div>
+
+                {/* HD Wallet Actions Bar */}
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                  <button
+                    onClick={() => setWalletModalMode("create")}
+                    style={{ padding: "6px 10px", fontSize: "12px", fontWeight: "bold", backgroundColor: "#FFF7ED", color: "#EA580C", border: "1px solid #FDBA74", borderRadius: "3px", cursor: "pointer" }}
+                  >
+                    + Create New HD Wallet
+                  </button>
+                  <button
+                    onClick={() => setWalletModalMode("restore_phrase")}
+                    style={{ padding: "6px 10px", fontSize: "12px", fontWeight: "bold", backgroundColor: "#F8FAFC", color: "#0F172A", border: "1px solid #CBD5E1", borderRadius: "3px", cursor: "pointer" }}
+                  >
+                    Restore Phrase
+                  </button>
+                  {vaultStatus?.unlocked ? (
+                    <>
+                      <button
+                        onClick={handleDeriveNextAddress}
+                        style={{ padding: "6px 10px", fontSize: "12px", fontWeight: "bold", backgroundColor: "#F8FAFC", color: "#0F172A", border: "1px solid #CBD5E1", borderRadius: "3px", cursor: "pointer" }}
+                      >
+                        Derive Address
+                      </button>
+                      <button
+                        onClick={handleCreateAccountPrompt}
+                        style={{ padding: "6px 10px", fontSize: "12px", fontWeight: "bold", backgroundColor: "#F8FAFC", color: "#0F172A", border: "1px solid #CBD5E1", borderRadius: "3px", cursor: "pointer" }}
+                      >
+                        + Account
+                      </button>
+                    </>
+                  ) : vaultStatus?.exists ? (
+                    <button
+                      onClick={() => setWalletModalMode("unlock")}
+                      style={{ padding: "6px 10px", fontSize: "12px", fontWeight: "bold", backgroundColor: "#0F172A", color: "#FFFFFF", border: "none", borderRadius: "3px", cursor: "pointer" }}
+                    >
+                      Unlock Vault
+                    </button>
+                  ) : null}
                 </div>
 
                 {/* Action Buttons */}
@@ -2495,57 +2631,35 @@ export const App: React.FC = () => {
             onClick={(e) => e.stopPropagation()}
           >
             <h3 style={{ margin: "0 0 10px 0", fontSize: "16px", fontWeight: "bold", color: "#0F172A" }}>
-              Wallet Backup — 12-Word Recovery Phrase
+              Wallet Security &amp; Deterministic Recovery
             </h3>
-            <p style={{ margin: "0 0 16px 0", fontSize: "13px", color: "#64748B", lineHeight: "1.5" }}>
-              These 12 words are the cryptographic master seed for <strong>{selectedIdentity.alias}</strong>. Anyone with access to this phrase can recover and spend your BUM funds. Store it securely offline.
+            <p style={{ margin: "0 0 14px 0", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
+              Recovery phrases are generated with OS CSPRNG, shown only once during offline wallet creation, and <strong>never stored unencrypted in app state or sent to any server</strong>. Use SLIP-0010 Ed25519 path <code>m/44&apos;/8888&apos;/account&apos;/change&apos;/index&apos;</code>.
             </p>
-
-            {/* 12-word Grid */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "10px", marginBottom: "18px" }}>
-              {selectedIdentity.recovery_phrase.split(" ").map((word, idx) => (
-                <div
-                  key={idx}
-                  style={{
-                    backgroundColor: "#F8FAFC",
-                    border: "1px solid #E2E8F0",
-                    padding: "8px 12px",
-                    borderRadius: "3px",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "8px"
-                  }}
-                >
-                  <span style={{ fontSize: "11px", color: "#94A3B8", fontWeight: "bold", width: "18px" }}>
-                    {idx + 1}.
-                  </span>
-                  <span style={{ fontSize: "13px", fontWeight: "bold", fontFamily: "monospace", color: "#0F172A" }}>
-                    {word}
-                  </span>
-                </div>
-              ))}
+            <div style={{ backgroundColor: "#F8FAFC", border: "1px solid #CBD5E1", padding: "12px", borderRadius: "4px", marginBottom: "16px", fontSize: "13px" }}>
+              <div><strong>Active Identity:</strong> {selectedIdentity.alias}</div>
+              <div style={{ marginTop: "4px", wordBreak: "break-all" }}><strong>Primary Address:</strong> <code>{selectedIdentity.address}</code></div>
+              <div style={{ marginTop: "4px" }}><strong>Vault Status:</strong> {vaultStatus?.unlocked ? `Unlocked (Fingerprint: ${vaultStatus.fingerprint})` : "Not unlocked / offline"}</div>
             </div>
 
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px" }}>
               <button
                 onClick={() => {
-                  navigator.clipboard?.writeText(selectedIdentity.recovery_phrase);
-                  showToast("12-word recovery phrase copied to clipboard.");
+                  setShowBackupModal(false);
+                  setWalletModalMode("export_backup");
                 }}
                 style={{
                   padding: "8px 16px",
-                  backgroundColor: "#F1F5F9",
-                  border: "1px solid #CBD5E1",
+                  backgroundColor: "#EA580C",
+                  border: "none",
+                  color: "#FFFFFF",
                   borderRadius: "3px",
                   fontSize: "13px",
-                  fontWeight: "600",
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "6px"
+                  fontWeight: "bold",
+                  cursor: "pointer"
                 }}
               >
-                <IconCopy size={15} color="#334155" /> Copy Seed Phrase
+                Export Encrypted Vault Backup...
               </button>
               <button
                 onClick={() => setShowBackupModal(false)}
@@ -2778,6 +2892,12 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+
+      <WalletWizardModal
+        mode={walletModalMode}
+        onClose={() => setWalletModalMode(null)}
+        onVaultUpdated={handleVaultUpdated}
+      />
     </div>
   );
 };

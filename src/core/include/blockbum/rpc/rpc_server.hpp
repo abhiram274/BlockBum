@@ -208,6 +208,16 @@ public:
             }
             return format_success_response(id, format_block_json(*block));
         }
+        if (method == "blockbum_getBlocksRange") {
+            if (!blockchain_) {
+                return format_error_response(id, JsonRpcErrorCode::InternalError, "Blockchain unavailable");
+            }
+            core::BlockHeight start_h = parse_u64_field(params_json, "start_height");
+            uint64_t count = parse_u64_field(params_json, "count");
+            if (count == 0) count = 50;
+            if (count > 500) count = 500; // Bound payload size per RPC call
+            return format_success_response(id, get_blocks_range_json(start_h, count));
+        }
         if (method == "blockbum_getBlockByHash") {
             std::string hash_hex = parse_string_field(params_json, "hash");
             auto block_hash = core::from_hex(strip_0x(hash_hex));
@@ -297,6 +307,30 @@ public:
                 auto tip = blockchain_->get_tip_block();
                 if (!tip) return {404, "application/json", "{\"error\":\"Genesis block not found\"}"};
                 return {200, "application/json", format_block_json(*tip)};
+            }
+            if (path.rfind("/api/v1/blocks/range", 0) == 0) {
+                if (!blockchain_) return {500, "application/json", "{\"error\":\"Blockchain not initialized\"}"};
+                core::BlockHeight start_h = 0;
+                uint64_t count = 50;
+                auto qpos = path.find('?');
+                if (qpos != std::string::npos) {
+                    std::string qs = path.substr(qpos + 1);
+                    auto parse_q_u64 = [&qs](const std::string& key, uint64_t def) -> uint64_t {
+                        std::string pat = key + "=";
+                        auto p = qs.find(pat);
+                        if (p == std::string::npos) return def;
+                        p += pat.size();
+                        auto e = qs.find('&', p);
+                        try {
+                            return std::stoull(qs.substr(p, e - p));
+                        } catch (...) {
+                            return def;
+                        }
+                    };
+                    start_h = parse_q_u64("start", 0);
+                    count = (std::min<uint64_t>)(500, (std::max<uint64_t>)(1, parse_q_u64("count", 50)));
+                }
+                return {200, "application/json", get_blocks_range_json(start_h, count)};
             }
             if (path.rfind("/api/v1/blocks/", 0) == 0) {
                 std::string param = path.substr(15);
@@ -432,6 +466,25 @@ private:
            << "\"payload_hash\":\"0x" << core::to_hex(payload_hash) << "\","
            << "\"is_confidential\":true"
            << "}";
+        return ss.str();
+    }
+
+    [[nodiscard]] std::string get_blocks_range_json(core::BlockHeight start_h, uint64_t count) const {
+        std::ostringstream ss;
+        core::BlockHeight tip_h = blockchain_ ? blockchain_->height() : 0;
+        ss << "{\"tip_height\":" << tip_h << ",\"start_height\":" << start_h << ",\"blocks\":[";
+        bool first = true;
+        if (blockchain_ && start_h <= tip_h) {
+            core::BlockHeight end_h = (std::min)(tip_h, start_h + count - 1ULL);
+            for (core::BlockHeight h = start_h; h <= end_h; ++h) {
+                auto b = blockchain_->get_block_by_height(h);
+                if (!b) break;
+                if (!first) ss << ",";
+                ss << format_block_json(*b);
+                first = false;
+            }
+        }
+        ss << "]}";
         return ss.str();
     }
 

@@ -34,6 +34,7 @@ add_executable(blockbum_tests
     unit/test_application_ecosystem.cpp
     unit/test_block_production.cpp
     unit/test_hd_wallet_recovery.cpp
+    unit/test_wallet_vault_recovery.cpp
 )
 
 target_link_libraries(blockbum_tests PRIVATE

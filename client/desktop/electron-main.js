@@ -1,6 +1,15 @@
-const { app, BrowserWindow, Menu } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { DesktopVaultService } = require('./vault-service');
+
+let vaultService = null;
+function getVaultService() {
+  if (!vaultService) {
+    vaultService = new DesktopVaultService(path.join(app.getPath('userData'), 'wallets'));
+  }
+  return vaultService;
+}
 
 // Disable hardware acceleration to eliminate blank black screens on Windows GPU drivers
 app.disableHardwareAcceleration();
@@ -19,6 +28,7 @@ function createWindow() {
     autoHideMenuBar: false,
     show: false,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -120,6 +130,47 @@ const template = [
 ];
 
 app.whenReady().then(() => {
+  ipcMain.handle('vault:status', () => getVaultService().hasSavedVault());
+  ipcMain.handle('vault:beginCreate', (_e, opts) => getVaultService().beginWalletCreation(opts));
+  ipcMain.handle('vault:cancelCreate', () => getVaultService().cancelWalletCreation());
+  ipcMain.handle('vault:completeCreate', (_e, opts) => getVaultService().completeWalletCreation(opts));
+  ipcMain.handle('vault:restoreMnemonic', (_e, opts) => getVaultService().restoreFromMnemonic(opts));
+  ipcMain.handle('vault:unlock', (_e, opts) => getVaultService().unlockVault(opts));
+  ipcMain.handle('vault:lock', () => getVaultService().lockVault());
+  ipcMain.handle('vault:createAccount', (_e, opts) => getVaultService().createAccount(opts));
+  ipcMain.handle('vault:deriveNextAddress', (_e, opts) => getVaultService().deriveNextAddress(opts));
+  ipcMain.handle('vault:changePassword', (_e, opts) => getVaultService().changePassword(opts));
+  ipcMain.handle('vault:exportBackup', async (_e, opts) => {
+    const svc = getVaultService();
+    if (!svc.verifyPassword(opts.currentPassword)) {
+      throw new Error('Current wallet password confirmation failed.');
+    }
+    const res = await dialog.showSaveDialog({
+      title: 'Export Encrypted BlockBum HD Vault Backup',
+      defaultPath: 'blockbum-wallet-backup.bbvault.json',
+      filters: [{ name: 'BlockBum Encrypted Backup', extensions: ['bbvault.json', 'json'] }]
+    });
+    if (res.canceled || !res.filePath) return { canceled: true };
+    return svc.exportBackupToFile({
+      currentPassword: opts.currentPassword,
+      destPath: res.filePath,
+      backupPassword: opts.backupPassword
+    });
+  });
+  ipcMain.handle('vault:restoreBackup', async (_e, opts) => {
+    const res = await dialog.showOpenDialog({
+      title: 'Select Portable BlockBum HD Vault Backup',
+      filters: [{ name: 'BlockBum Encrypted Backup', extensions: ['bbvault.json', 'json'] }],
+      properties: ['openFile']
+    });
+    if (res.canceled || !res.filePaths || res.filePaths.length === 0) return { canceled: true };
+    return await getVaultService().restoreFromBackupFile({
+      srcPath: res.filePaths[0],
+      backupPassword: opts.backupPassword,
+      localPassword: opts.localPassword
+    });
+  });
+
   const menu = Menu.buildFromTemplate(template);
   Menu.setApplicationMenu(menu);
 

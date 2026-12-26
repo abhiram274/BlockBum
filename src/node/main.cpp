@@ -14,11 +14,90 @@
 #include "blockbum/crypto/wallet.hpp"
 #include "blockbum/crypto/bip39.hpp"
 #include "blockbum/crypto/hd_wallet.hpp"
+#include "blockbum/crypto/wallet_vault.hpp"
+#include "blockbum/rpc/rpc_server.hpp"
+#include "blockbum/rpc/rpc_http_server.hpp"
 #include <iostream>
 #include <memory>
 #include <string>
 #include <chrono>
 #include <thread>
+#if defined(_WIN32)
+#include <io.h>
+#include <windows.h>
+#else
+#include <termios.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+/// Read sensitive password or recovery phrase without echoing when attached to a terminal.
+std::string prompt_secret_line(const std::string& prompt_text) {
+    std::cout << prompt_text << std::flush;
+    std::string line;
+#if defined(_WIN32)
+    if (_isatty(_fileno(stdin))) {
+        HANDLE hStdin = GetStdHandle(STD_INPUT_HANDLE);
+        DWORD mode = 0;
+        if (GetConsoleMode(hStdin, &mode)) {
+            SetConsoleMode(hStdin, mode & ~ENABLE_ECHO_INPUT);
+            std::getline(std::cin, line);
+            SetConsoleMode(hStdin, mode);
+            std::cout << "\n";
+            return line;
+        }
+    }
+#else
+    if (isatty(fileno(stdin))) {
+        termios oldt{};
+        if (tcgetattr(STDIN_FILENO, &oldt) == 0) {
+            termios newt = oldt;
+            newt.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+            tcsetattr(STDIN_FILENO, TCSANOW, &newt);
+            std::getline(std::cin, line);
+            tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+            std::cout << "\n";
+            return line;
+        }
+    }
+#endif
+    std::getline(std::cin, line);
+    if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+    }
+    return line;
+}
+
+std::string prompt_confirmed_password(const std::string& label) {
+    std::string p1 = prompt_secret_line(label + ": ");
+    std::string p2 = prompt_secret_line("Confirm " + label + ": ");
+    if (p1 != p2) {
+        blockbum::crypto::secure_wipe(p1.data(), p1.size());
+        blockbum::crypto::secure_wipe(p2.data(), p2.size());
+        throw std::runtime_error("Passwords do not match");
+    }
+    blockbum::crypto::secure_wipe(p2.data(), p2.size());
+    return p1;
+}
+
+void print_scan_summary(const blockbum::core::WalletBlockchainScanner& scanner,
+                        const blockbum::core::RescanResult& scan_res,
+                        const blockbum::crypto::WalletVault& vault) {
+    std::cout << "[RESCAN] Completed: " << (scan_res.completed ? "YES" : "NO")
+              << " | Height: #" << scan_res.last_scanned_height
+              << " | Used Addresses: " << scan_res.discovered_used_addresses
+              << " | History Txs: " << scan_res.transactions_found
+              << " | Total Balance: " << scan_res.total_wallet_balance << " atomic units\n";
+    std::cout << "  Vault Fingerprint: " << vault.fingerprint() << "\n";
+    for (const auto& acc : scanner.get_discovered_accounts(true)) {
+        std::cout << "    [" << acc.derivation_path << "] " << acc.address
+                  << " | Balance: " << acc.balance
+                  << " | Nonce: " << acc.nonce << "\n";
+    }
+}
+
+} // namespace
 
 void print_usage() {
     std::cout << "Usage: blockbum_node <command> [options]\n\n"
@@ -37,16 +116,27 @@ void print_usage() {
               << "    --no-bootstrap                  Do not connect to default bootstrap nodes\n"
               << "    --peer-file <path>              Path to persistent peer book (default: data/peers.dat)\n"
               << "    --prune <blocks>                Pruned mode: keep last N blocks (0 = archival)\n"
-              << "    --max-peers <n>                 Maximum inbound peer connections (default: 32)\n\n"
-              << "HD Wallet & Mnemonic Commands (BIP-39 + SLIP-0010 Ed25519):\n"
-              << "  hd-create [12|24]                 Generate a new HD wallet with BIP-39 mnemonic\n"
-              << "  hd-recover <words> [idx]          Restore HD wallet addresses & rescan local chain\n"
-              << "  rescan <words>                    Scan local blockchain to recover balances & history\n\n"
-              << "Legacy Wallet & Identity Commands:\n"
-              << "  wallet-create <alias>             Generate a new pseudonymous identity keypair\n"
-              << "  wallet-list                       List all identities in the local wallet\n"
-              << "  wallet-export <alias>             Export secure recovery phrase for backup\n"
-              << "  wallet-recover <alias> <phrase>   Recover an identity from recovery phrase\n"
+              << "    --max-peers <n>                 Maximum inbound peer connections (default: 32)\n"
+              << "    --rpc-port <p>                  Enable loopback HTTP/JSON-RPC server on port p\n"
+              << "    --rpc-token <tok>               Require Bearer token on RPC requests\n\n"
+              << "Encrypted HD Vault & Recovery Commands (BBW2: Argon2id + XChaCha20-Poly1305 + BIP-39/SLIP-0010):\n"
+              << "  wallet-init [--vault <p>] [--words 12|24]   Create encrypted HD vault with offline mnemonic\n"
+              << "  wallet-backup --out <file> [--vault <p>]    Export portable encrypted backup (.bbwallet)\n"
+              << "  wallet-verify-backup --file <file>          Verify backup signature & integrity\n"
+              << "  wallet-restore-file --file <file>           Restore portable backup & rescan blockchain\n"
+              << "  wallet-restore-phrase [--vault <p>]         Restore from BIP-39 mnemonic & rescan chain\n"
+              << "  wallet-rescan [--vault <p>] [--gap <n>]     Rescan chain into vault & reconstruct history\n"
+              << "  wallet-accounts [--vault <p>] [--new-account <lbl>] [--new-address <acct>]\n"
+              << "                                              Manage accounts & derived receiving addresses\n"
+              << "  wallet-migrate [--legacy-dir <dir>]         Migrate legacy BBWL .wallet files into BBW2\n\n"
+              << "HD Ephemeral & Legacy Commands:\n"
+              << "  hd-create [12|24]                 Generate ephemeral HD mnemonic (non-persistent)\n"
+              << "  hd-recover <words> [idx]          Ephemeral mnemonic rescan summary\n"
+              << "  rescan <words>                    Scan local blockchain for mnemonic\n"
+              << "  wallet-create <alias>             [Legacy BBWL] Generate single identity keypair\n"
+              << "  wallet-list                       [Legacy BBWL] List legacy identities\n"
+              << "  wallet-export <alias>             [Legacy BBWL] Export hex secret seed\n"
+              << "  wallet-recover <alias> <phrase>   [Legacy BBWL] Recover identity from hex seed\n"
               << "  --version, -v                     Print BlockBum version\n";
 }
 
@@ -66,6 +156,154 @@ int main(int argc, char* argv[]) {
     if (command == "--version" || command == "-v") {
         std::cout << "BlockBum v" << blockbum::get_version_string() << "\n";
         return 0;
+    }
+
+    // Encrypted HD Vault (BBW2) offline / pre-storage commands
+    auto get_arg = [&](const std::string& flag, const std::string& def_val = "") -> std::string {
+        for (int i = 2; i + 1 < argc; ++i) {
+            if (argv[i] == flag) return argv[i + 1];
+        }
+        return def_val;
+    };
+
+    if (command == "wallet-init") {
+        std::string vault_path = get_arg("--vault", "data/wallet/default.bbwallet");
+        size_t words = static_cast<size_t>(std::stoul(get_arg("--words", "24")));
+        try {
+            std::string pw = prompt_confirmed_password("New Vault Password (min 8 chars)");
+            std::string pass39 = prompt_secret_line("Optional BIP-39 Passphrase (press Enter for none): ");
+            std::string mnemonic;
+            auto vault = blockbum::crypto::WalletVault::create_new(vault_path, pw, words, pass39, mnemonic);
+            blockbum::crypto::secure_wipe(pw.data(), pw.size());
+            blockbum::crypto::secure_wipe(pass39.data(), pass39.size());
+
+            std::cout << "[SUCCESS] Created encrypted BBW2 HD Wallet Vault at " << vault_path << "\n";
+            std::cout << "  Fingerprint:     " << vault.fingerprint() << "\n";
+            if (!vault.addresses().empty()) {
+                std::cout << "  Primary Address: " << vault.addresses().front().address << "\n";
+            }
+            std::cout << "  Derivation Path: m/44'/8888'/0'/0'/0'\n";
+            std::cout << "  Recovery Phrase (" << words << " words):\n  " << mnemonic << "\n";
+            std::cout << "  SECURITY: Write these words offline. They are NOT stored in plain text in the vault.\n";
+            blockbum::crypto::secure_wipe(mnemonic.data(), mnemonic.size());
+            return 0;
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << "\n";
+            return 1;
+        }
+    } else if (command == "wallet-backup") {
+        std::string vault_path = get_arg("--vault", "data/wallet/default.bbwallet");
+        std::string out_path = get_arg("--out");
+        if (out_path.empty()) {
+            std::cerr << "Error: --out <backup_path> required\n";
+            return 1;
+        }
+        try {
+            std::string vault_pw = prompt_secret_line("Current Vault Password: ");
+            auto vault = blockbum::crypto::WalletVault::unlock(vault_path, vault_pw);
+
+            std::string export_pw = prompt_confirmed_password("Portable Backup Password (min 8 chars)");
+            auto check = vault.export_backup_with_password_confirm(vault_pw, out_path, export_pw);
+            blockbum::crypto::secure_wipe(vault_pw.data(), vault_pw.size());
+            blockbum::crypto::secure_wipe(export_pw.data(), export_pw.size());
+
+            std::cout << "[SUCCESS] Portable BBW2 backup exported & verified: " << out_path << "\n";
+            std::cout << "  Format: v" << check.format_version
+                      << " | Network: " << check.network_id << " (chainId " << check.chain_id << ")"
+                      << " | Scheme: " << check.derivation_scheme << "\n";
+            std::cout << "  Fingerprint: " << check.fingerprint
+                      << " | Accounts: " << check.account_count
+                      << " | Addresses: " << check.address_count << "\n";
+            std::cout << "  NOTE: An encrypted backup file requires BOTH this file and password (unlike a raw recovery phrase).\n";
+            std::cout << "  SECURITY: Store this backup offline separately from this computer and test restoration with 'wallet-verify-backup'.\n";
+            return 0;
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << "\n";
+            return 1;
+        }
+    } else if (command == "wallet-verify-backup") {
+        std::string file_path = get_arg("--file");
+        if (file_path.empty()) {
+            std::cerr << "Error: --file <backup_path> required\n";
+            return 1;
+        }
+        try {
+            std::string pw = prompt_secret_line("Backup Password: ");
+            auto check = blockbum::crypto::WalletVault::verify_backup(file_path, pw);
+            blockbum::crypto::secure_wipe(pw.data(), pw.size());
+            if (!check.valid) {
+                std::cerr << "[INVALID BACKUP] " << check.error << "\n";
+                return 1;
+            }
+            std::cout << "[VERIFIED] Backup format v" << check.format_version << " (Argon2id + XChaCha20-Poly1305)\n";
+            std::cout << "  Fingerprint: " << check.fingerprint
+                      << " | Accounts: " << check.account_count
+                      << " | Addresses: " << check.address_count
+                      << " | Legacy Keys: " << check.legacy_key_count
+                      << " | Last Scanned Height: #" << check.last_scanned_height << "\n";
+            return 0;
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << "\n";
+            return 1;
+        }
+    } else if (command == "wallet-accounts") {
+        std::string vault_path = get_arg("--vault", "data/wallet/default.bbwallet");
+        std::string new_acc = get_arg("--new-account");
+        std::string new_addr_acct = get_arg("--new-address");
+        try {
+            std::string pw = prompt_secret_line("Vault Password: ");
+            auto vault = blockbum::crypto::WalletVault::unlock(vault_path, pw);
+            blockbum::crypto::secure_wipe(pw.data(), pw.size());
+
+            if (!new_acc.empty()) {
+                auto acc = vault.create_account(new_acc);
+                std::cout << "[CREATED ACCOUNT] #" << acc.account_index << " (" << acc.label << ")\n";
+            }
+            if (!new_addr_acct.empty()) {
+                uint32_t acc_idx = static_cast<uint32_t>(std::stoul(new_addr_acct));
+                auto derived = vault.derive_next_address(acc_idx, 0U);
+                std::cout << "[DERIVED] " << derived.derivation_path << " -> " << derived.address << "\n";
+            }
+
+            std::cout << "Vault Fingerprint: " << vault.fingerprint()
+                      << " | Accounts: " << vault.accounts().size()
+                      << " | Addresses: " << vault.addresses().size() << "\n";
+            for (const auto& a : vault.addresses()) {
+                std::cout << "  [m/44'/8888'/" << a.account << "'/" << a.change << "'/" << a.index << "'] "
+                          << a.address << (a.used ? " (used)" : "")
+                          << (!a.label.empty() ? (" [" + a.label + "]") : "") << "\n";
+            }
+            return 0;
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << "\n";
+            return 1;
+        }
+    } else if (command == "wallet-migrate") {
+        std::string legacy_dir = get_arg("--legacy-dir", "data/wallet");
+        std::string vault_path = get_arg("--vault", "data/wallet/default.bbwallet");
+        try {
+            if (!std::filesystem::exists(vault_path)) {
+                std::string pw = prompt_confirmed_password("New Vault Password (min 8 chars)");
+                std::string mnemonic;
+                auto vault = blockbum::crypto::WalletVault::create_new(vault_path, pw, 24, "", mnemonic);
+                blockbum::crypto::secure_wipe(pw.data(), pw.size());
+                size_t n = vault.migrate_legacy_keystore(legacy_dir);
+                std::cout << "[MIGRATED] Created BBW2 vault and imported " << n << " legacy identities.\n";
+                std::cout << "  Primary HD Recovery Phrase (24 words):\n  " << mnemonic << "\n";
+                blockbum::crypto::secure_wipe(mnemonic.data(), mnemonic.size());
+                return 0;
+            }
+            std::string pw = prompt_secret_line("Existing Vault Password: ");
+            auto vault = blockbum::crypto::WalletVault::unlock(vault_path, pw);
+            blockbum::crypto::secure_wipe(pw.data(), pw.size());
+            size_t n = vault.migrate_legacy_keystore(legacy_dir);
+            std::cout << "[MIGRATED] Imported " << n << " legacy BBWL identities into " << vault_path
+                      << " (original files preserved).\n";
+            return 0;
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << "\n";
+            return 1;
+        }
     }
 
     // HD Wallet commands (BIP-39 + SLIP-0010 Ed25519)
@@ -154,7 +392,7 @@ int main(int argc, char* argv[]) {
     }
 
     auto storage = std::make_shared<blockbum::storage::FileStorageEngine>();
-    std::string data_path = "data/devnet";
+    std::string data_path = get_arg("--data-dir", "data/devnet");
     if (!storage->open(data_path)) {
         std::cerr << "Error: Failed to open storage at " << data_path << "\n";
         return 1;
@@ -239,6 +477,73 @@ int main(int argc, char* argv[]) {
             std::cout << "[MINED] Block #" << sub_res.active_height
                       << " accepted! Tip: 0x" << blockbum::core::to_hex(sub_res.active_tip_hash) << "\n";
         }
+    } else if (command == "wallet-restore-file") {
+        std::string file_path = get_arg("--file");
+        std::string vault_path = get_arg("--vault", "data/wallet/default.bbwallet");
+        uint32_t gap = static_cast<uint32_t>(std::stoul(get_arg("--gap", "20")));
+        if (file_path.empty()) {
+            std::cerr << "Error: --file <backup_path> required\n";
+            return 1;
+        }
+        try {
+            std::string b_pw = prompt_secret_line("Backup Password: ");
+            std::string new_pw = prompt_confirmed_password("New Local Vault Password (min 8 chars)");
+            auto vault = blockbum::crypto::WalletVault::restore_from_backup(
+                file_path, b_pw, vault_path, new_pw);
+            blockbum::crypto::secure_wipe(b_pw.data(), b_pw.size());
+            blockbum::crypto::secure_wipe(new_pw.data(), new_pw.size());
+
+            blockbum::core::WalletBlockchainScanner scanner(storage);
+            blockbum::core::RescanOptions ropts;
+            ropts.gap_limit = gap;
+            auto scan_res = scanner.rescan_vault(*chain, vault, ropts);
+            std::cout << "[RESTORED FROM BACKUP] Vault saved at " << vault_path << "\n";
+            print_scan_summary(scanner, scan_res, vault);
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << "\n";
+            return 1;
+        }
+    } else if (command == "wallet-restore-phrase") {
+        std::string vault_path = get_arg("--vault", "data/wallet/default.bbwallet");
+        uint32_t gap = static_cast<uint32_t>(std::stoul(get_arg("--gap", "20")));
+        try {
+            std::string mnemonic = prompt_secret_line("Enter 12 or 24-word BIP-39 Recovery Phrase: ");
+            std::string pass39 = prompt_secret_line("Optional BIP-39 Passphrase (press Enter for none): ");
+            std::string new_pw = prompt_confirmed_password("New Local Vault Password (min 8 chars)");
+            auto vault = blockbum::crypto::WalletVault::restore_from_mnemonic(
+                vault_path, new_pw, mnemonic, pass39);
+            blockbum::crypto::secure_wipe(mnemonic.data(), mnemonic.size());
+            blockbum::crypto::secure_wipe(pass39.data(), pass39.size());
+            blockbum::crypto::secure_wipe(new_pw.data(), new_pw.size());
+
+            blockbum::core::WalletBlockchainScanner scanner(storage);
+            blockbum::core::RescanOptions ropts;
+            ropts.gap_limit = gap;
+            auto scan_res = scanner.rescan_vault(*chain, vault, ropts);
+            std::cout << "[RESTORED FROM PHRASE] Vault saved at " << vault_path << "\n";
+            print_scan_summary(scanner, scan_res, vault);
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << "\n";
+            return 1;
+        }
+    } else if (command == "wallet-rescan") {
+        std::string vault_path = get_arg("--vault", "data/wallet/default.bbwallet");
+        uint32_t gap = static_cast<uint32_t>(std::stoul(get_arg("--gap", "20")));
+        try {
+            std::string pw = prompt_secret_line("Vault Password: ");
+            auto vault = blockbum::crypto::WalletVault::unlock(vault_path, pw);
+            blockbum::crypto::secure_wipe(pw.data(), pw.size());
+
+            blockbum::core::WalletBlockchainScanner scanner(storage);
+            (void)scanner.load_checkpoint();
+            blockbum::core::RescanOptions ropts;
+            ropts.gap_limit = gap;
+            auto scan_res = scanner.rescan_vault(*chain, vault, ropts);
+            print_scan_summary(scanner, scan_res, vault);
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << "\n";
+            return 1;
+        }
     } else if (command == "hd-recover" || command == "rescan") {
         if (argc < 3) {
             std::cerr << "Error: mnemonic phrase required (quoted)\n";
@@ -280,6 +585,8 @@ int main(int argc, char* argv[]) {
         }
     } else if (command == "run-node") {
         uint16_t port = 9000;
+        uint16_t rpc_port = 0;
+        std::string rpc_token;
         std::vector<std::string> peers;
         std::string peer_file = "data/peers.dat";
         size_t prune_depth = 0; // 0 = Archival mode
@@ -290,6 +597,10 @@ int main(int argc, char* argv[]) {
             std::string arg = argv[i];
             if (arg == "--port" && i + 1 < argc) {
                 port = static_cast<uint16_t>(std::stoi(argv[++i]));
+            } else if (arg == "--rpc-port" && i + 1 < argc) {
+                rpc_port = static_cast<uint16_t>(std::stoi(argv[++i]));
+            } else if (arg == "--rpc-token" && i + 1 < argc) {
+                rpc_token = argv[++i];
             } else if (arg == "--peer" && i + 1 < argc) {
                 peers.push_back(argv[++i]);
             } else if (arg == "--bootstrap" && i + 1 < argc) {
@@ -333,6 +644,21 @@ int main(int argc, char* argv[]) {
         sync_mgr->set_tx_acceptor([coordinator](const blockbum::core::Transaction& tx) -> bool {
             return coordinator->submit_transaction(tx).accepted;
         });
+
+        std::unique_ptr<blockbum::rpc::RpcHttpServer> rpc_http;
+        if (rpc_port > 0) {
+            auto rpc_srv = std::make_shared<blockbum::rpc::RpcServer>(chain, ledger, nullptr, coordinator);
+            if (!rpc_token.empty()) {
+                rpc_srv->set_auth_token(rpc_token);
+            }
+            rpc_http = std::make_unique<blockbum::rpc::RpcHttpServer>(rpc_srv);
+            if (rpc_http->start(rpc_port, true)) {
+                std::cout << "[RPC] Loopback JSON-RPC/REST listening on http://127.0.0.1:" << rpc_port
+                          << (rpc_token.empty() ? " (open loopback)\n" : " (Bearer auth enabled)\n");
+            } else {
+                std::cerr << "[RPC] Warning: failed to bind RPC port " << rpc_port << "\n";
+            }
+        }
 
         std::cout << "[P2P] BlockBum node " << node_id << " listening on dual-stack port " << port << "...\n";
         std::cout << "[P2P] Consensus & Ledger validation: ACTIVE (NodeCoordinator + PoW + Mempool)\n";

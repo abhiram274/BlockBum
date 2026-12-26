@@ -28,15 +28,15 @@ void OverviewPage::setupUi() {
     auto* title_label = new QLabel("AVAILABLE BALANCE", hero_card);
     title_label->setStyleSheet("color: #FFB800; font-size: 11px; font-weight: bold; letter-spacing: 1px;");
 
-    balance_label_ = new QLabel("520.45000000 BUM", hero_card);
+    balance_label_ = new QLabel("0.00000000 BUM", hero_card);
     balance_label_->setObjectName("heroBalance");
     balance_label_->setStyleSheet("color: #FFD700; font-size: 32px; font-weight: bold;");
 
-    unconfirmed_label_ = new QLabel("Pending: 0.00000000 BUM  •  Fiat Estimate: ~$1,040.90 USD", hero_card);
+    unconfirmed_label_ = new QLabel("Vault locked or not initialized — Create or Restore wallet via File/Wallet menu", hero_card);
     unconfirmed_label_->setStyleSheet("color: #94A3B8; font-size: 12px;");
 
     auto* addr_box = new QHBoxLayout();
-    address_label_ = new QLabel("bb1abhiram729e8c40b82194017de8bf019abcdef0123", hero_card);
+    address_label_ = new QLabel("No active address", hero_card);
     address_label_->setStyleSheet("color: #E2E8F0; font-family: monospace; font-size: 12px;");
 
     auto* copy_btn = new QPushButton("Copy Address", hero_card);
@@ -83,10 +83,10 @@ void OverviewPage::setupUi() {
     );
     auto* banner_layout = new QHBoxLayout(banner_frame);
 
-    height_label_ = new QLabel("⛓ Chain Height: #1,284,590", banner_frame);
+    height_label_ = new QLabel("⛓ Chain Height: #0", banner_frame);
     height_label_->setStyleSheet("color: #FFFFFF; font-weight: 600;");
 
-    peers_label_ = new QLabel("📡 Peers: 8 Connected (IPv4/IPv6)", banner_frame);
+    peers_label_ = new QLabel("📡 Peers: 0 Connected", banner_frame);
     peers_label_->setStyleSheet("color: #FFB800; font-weight: 600;");
 
     crypto_status_label_ = new QLabel("🔒 Ubuntu Cryptography: Monocypher Ed25519/X25519 [Active]", banner_frame);
@@ -118,44 +118,52 @@ void OverviewPage::setupUi() {
     recent_tx_table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     recent_tx_table_->verticalHeader()->setVisible(false);
 
-    // Sample data rows
-    recent_tx_table_->setRowCount(3);
-    auto set_cell = [this](int row, int col, const QString& val, const QString& color = "#FFFFFF") {
-        auto* item = new QTableWidgetItem(val);
-        item->setForeground(QBrush(QColor(color)));
-        recent_tx_table_->setItem(row, col, item);
-    };
-
-    set_cell(0, 0, "● Confirmed", "#10B981");
-    set_cell(0, 1, "Received", "#FFD700");
-    set_cell(0, 2, "bb1d9812f8a429019ca5621de8821fedcba9876543", "#FFFFFF");
-    set_cell(0, 3, "+50.00000000", "#10B981");
-    set_cell(0, 4, "0.0001", "#94A3B8");
-    set_cell(0, 5, "10 mins ago", "#94A3B8");
-
-    set_cell(1, 0, "● Confirmed", "#10B981");
-    set_cell(1, 1, "Sent", "#FF6B00");
-    set_cell(1, 2, "bb1web778899aabbccddeeff00112233445566778899", "#FFFFFF");
-    set_cell(1, 3, "-12.50000000", "#EF4444");
-    set_cell(1, 4, "0.0002", "#94A3B8");
-    set_cell(1, 5, "1 hour ago", "#94A3B8");
-
-    set_cell(2, 0, "● Confirmed", "#10B981");
-    set_cell(2, 1, "Block Reward", "#FFD700");
-    set_cell(2, 2, "Coinbase (Block #1,284,588)", "#FFB800");
-    set_cell(2, 3, "+50.00000000", "#10B981");
-    set_cell(2, 4, "0.0000", "#94A3B8");
-    set_cell(2, 5, "3 hours ago", "#94A3B8");
-
+    recent_tx_table_->setRowCount(0);
     main_layout->addWidget(recent_tx_table_);
 }
 
 void OverviewPage::updateBalance(double confirmed, double unconfirmed) {
     if (balance_label_) {
-        balance_label_->setText(QString::asprintf("%.8f BUM", confirmed));
+        balance_label_->setText(QString::asprintf("%.6f BUM", confirmed));
     }
     if (unconfirmed_label_) {
-        unconfirmed_label_->setText(QString::asprintf("Pending: %.8f BUM", unconfirmed));
+        unconfirmed_label_->setText(QString::asprintf("Pending: %.6f BUM", unconfirmed));
+    }
+}
+
+void OverviewPage::setPrimaryAddress(const QString& address) {
+    if (address_label_) {
+        address_label_->setText(address.isEmpty() ? QString("No active address") : address);
+    }
+}
+
+void OverviewPage::setTransactionHistory(const std::vector<core::WalletTxRecord>& records) {
+    if (!recent_tx_table_) return;
+    recent_tx_table_->setRowCount(static_cast<int>(records.size()));
+    for (int row = 0; row < static_cast<int>(records.size()); ++row) {
+        const auto& rec = records[static_cast<size_t>(row)];
+        QString dir_str = "Received";
+        QString color = "#10B981";
+        QString sign = "+";
+        if (rec.direction == core::WalletTxDirection::Outgoing) {
+            dir_str = "Sent";
+            color = "#EF4444";
+            sign = "-";
+        } else if (rec.direction == core::WalletTxDirection::BlockReward) {
+            dir_str = "Block Reward";
+            color = "#FFD700";
+        }
+        auto set_cell = [this, row](int col, const QString& val, const QString& c = "#FFFFFF") {
+            auto* item = new QTableWidgetItem(val);
+            item->setForeground(QBrush(QColor(c)));
+            recent_tx_table_->setItem(row, col, item);
+        };
+        set_cell(0, QString("● Block #%1").arg(static_cast<qulonglong>(rec.block_height)), "#10B981");
+        set_cell(1, dir_str, color);
+        set_cell(2, QString::fromStdString(rec.counterparty), "#FFFFFF");
+        set_cell(3, sign + QString::number(static_cast<double>(rec.amount) / 1000000.0, 'f', 6), color);
+        set_cell(4, QString::number(static_cast<double>(rec.fee) / 1000000.0, 'f', 6), "#94A3B8");
+        set_cell(5, QString::number(static_cast<qulonglong>(rec.timestamp)), "#94A3B8");
     }
 }
 
