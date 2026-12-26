@@ -31,6 +31,7 @@ using socklen_t = int;
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <poll.h>
 #include <unistd.h>
 #include <fcntl.h>
 using socket_t = int;
@@ -140,29 +141,32 @@ public:
 
         port_ = port;
         running_ = true;
-        accept_thread_ = std::thread(&TcpNetworkTransport::accept_loop, this);
+        accept_thread_ = std::thread(&TcpNetworkTransport::accept_loop, this, listen_fd_);
         return true;
     }
 
     void stop() override {
+        socket_t lfd = INVALID_SOCKET_VAL;
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
             if (!running_) return;
             running_ = false;
-
-            if (listen_fd_ != INVALID_SOCKET_VAL) {
-                close_socket(listen_fd_);
-                listen_fd_ = INVALID_SOCKET_VAL;
+            lfd = listen_fd_;
+            listen_fd_ = INVALID_SOCKET_VAL;
+            if (lfd != INVALID_SOCKET_VAL) {
+                shutdown_socket(lfd);
             }
         }
 
-        // Close peer connections first so workers unblock from recv(), then join safely outside mutex
+        // Shut down peer sockets so read_loop workers unblock from recv() cleanly on both POSIX & Win32
         std::vector<std::thread> workers_to_join;
         {
             std::lock_guard<std::mutex> lock(peers_mutex_);
             for (auto& [id, peer] : peers_) {
-                close_socket(peer.sock);
-                peer.sock = INVALID_SOCKET_VAL;
+                if (peer.sock != INVALID_SOCKET_VAL) {
+                    shutdown_socket(peer.sock);
+                    peer.sock = INVALID_SOCKET_VAL;
+                }
                 if (peer.worker.joinable()) {
                     workers_to_join.push_back(std::move(peer.worker));
                 }
@@ -175,6 +179,9 @@ public:
 
         if (accept_thread_.joinable()) {
             accept_thread_.join();
+        }
+        if (lfd != INVALID_SOCKET_VAL) {
+            close_socket(lfd);
         }
     }
 
@@ -248,8 +255,10 @@ public:
         std::lock_guard<std::mutex> lock(peers_mutex_);
         auto it = peers_.find(peer_id);
         if (it != peers_.end()) {
-            close_socket(it->second.sock);
-            it->second.sock = INVALID_SOCKET_VAL;
+            if (it->second.sock != INVALID_SOCKET_VAL) {
+                shutdown_socket(it->second.sock);
+                it->second.sock = INVALID_SOCKET_VAL;
+            }
             if (it->second.worker.joinable()) {
                 it->second.worker.detach();
             }
@@ -287,6 +296,14 @@ private:
         socket_t sock;
         std::thread worker;
     };
+
+    static void shutdown_socket(socket_t s) noexcept {
+#if defined(_WIN32)
+        ::shutdown(s, SD_BOTH);
+#else
+        ::shutdown(s, SHUT_RDWR);
+#endif
+    }
 
     void close_socket(socket_t s) {
 #if defined(_WIN32)
@@ -335,11 +352,25 @@ private:
         peers_.emplace(peer_id, std::move(conn));
     }
 
-    void accept_loop() {
+    void accept_loop(socket_t lfd) {
         while (running_) {
+#if defined(_WIN32)
+            WSAPOLLFD pfd{};
+            pfd.fd = lfd;
+            pfd.events = POLLRDNORM;
+            int prc = ::WSAPoll(&pfd, 1, 50);
+#else
+            pollfd pfd{};
+            pfd.fd = lfd;
+            pfd.events = POLLIN;
+            int prc = ::poll(&pfd, 1, 50);
+#endif
+            if (!running_) break;
+            if (prc <= 0) continue;
+
             sockaddr_storage client_addr{};
             socklen_t addr_len = sizeof(client_addr);
-            socket_t client_sock = accept(listen_fd_, reinterpret_cast<sockaddr*>(&client_addr), &addr_len);
+            socket_t client_sock = accept(lfd, reinterpret_cast<sockaddr*>(&client_addr), &addr_len);
             if (client_sock == INVALID_SOCKET_VAL) {
                 if (!running_) break;
                 continue;

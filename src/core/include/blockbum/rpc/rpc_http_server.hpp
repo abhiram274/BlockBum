@@ -19,7 +19,9 @@
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 
@@ -69,18 +71,22 @@ public:
         }
 
         running_.store(true);
-        accept_thread_ = std::thread(&RpcHttpServer::accept_loop, this);
+        accept_thread_ = std::thread(&RpcHttpServer::accept_loop, this, listen_fd_);
         return true;
     }
 
     void stop() {
         if (!running_.exchange(false)) return;
-        if (listen_fd_ != kInvalidSock) {
-            close_sock(listen_fd_);
-            listen_fd_ = kInvalidSock;
+        sock_t lfd = listen_fd_;
+        listen_fd_ = kInvalidSock;
+        if (lfd != kInvalidSock) {
+            shutdown_sock(lfd);
         }
         if (accept_thread_.joinable()) {
             accept_thread_.join();
+        }
+        if (lfd != kInvalidSock) {
+            close_sock(lfd);
         }
     }
 
@@ -91,26 +97,51 @@ private:
     using sock_t = SOCKET;
     static constexpr sock_t kInvalidSock = INVALID_SOCKET;
     static constexpr int kSockErr = SOCKET_ERROR;
+    static void shutdown_sock(sock_t s) noexcept { ::shutdown(s, SD_BOTH); }
     static void close_sock(sock_t s) { ::closesocket(s); }
 #else
     using sock_t = int;
     static constexpr sock_t kInvalidSock = -1;
     static constexpr int kSockErr = -1;
+    static void shutdown_sock(sock_t s) noexcept { ::shutdown(s, SHUT_RDWR); }
     static void close_sock(sock_t s) { ::close(s); }
 #endif
 
-    void accept_loop() {
+    void accept_loop(sock_t lfd) {
         while (running_.load()) {
+#if defined(_WIN32)
+            WSAPOLLFD pfd{};
+            pfd.fd = lfd;
+            pfd.events = POLLRDNORM;
+            int prc = ::WSAPoll(&pfd, 1, 50);
+#else
+            pollfd pfd{};
+            pfd.fd = lfd;
+            pfd.events = POLLIN;
+            int prc = ::poll(&pfd, 1, 50);
+#endif
+            if (!running_.load()) break;
+            if (prc <= 0) continue;
+
             sockaddr_in peer{};
 #if defined(_WIN32)
             int plen = sizeof(peer);
 #else
             socklen_t plen = sizeof(peer);
 #endif
-            sock_t client = ::accept(listen_fd_, reinterpret_cast<sockaddr*>(&peer), &plen);
+            sock_t client = ::accept(lfd, reinterpret_cast<sockaddr*>(&peer), &plen);
             if (client == kInvalidSock) {
                 continue;
             }
+#if defined(_WIN32)
+            DWORD rcv_ms = 5000;
+            ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcv_ms), sizeof(rcv_ms));
+#else
+            timeval tv{};
+            tv.tv_sec = 5;
+            tv.tv_usec = 0;
+            ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
             handle_connection(client, peer);
             close_sock(client);
         }
