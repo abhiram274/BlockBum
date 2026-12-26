@@ -474,8 +474,10 @@ private:
         core::BlockHeight tip_h = blockchain_ ? blockchain_->height() : 0;
         ss << "{\"tip_height\":" << tip_h << ",\"start_height\":" << start_h << ",\"blocks\":[";
         bool first = true;
-        if (blockchain_ && start_h <= tip_h) {
-            core::BlockHeight end_h = (std::min)(tip_h, start_h + count - 1ULL);
+        if (blockchain_ && start_h <= tip_h && count > 0) {
+            const core::BlockHeight remaining = tip_h - start_h;
+            const core::BlockHeight step = static_cast<core::BlockHeight>(count - 1);
+            const core::BlockHeight end_h = start_h + (std::min<core::BlockHeight>)(remaining, step);
             for (core::BlockHeight h = start_h; h <= end_h; ++h) {
                 auto b = blockchain_->get_block_by_height(h);
                 if (!b) break;
