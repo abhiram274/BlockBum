@@ -129,7 +129,7 @@ private:
         size_t content_length = 0;
 
         while (raw.size() < kMaxHttpRequestBytes) {
-            int n = ::recv(client, buf, sizeof(buf), 0);
+            auto n = ::recv(client, buf, sizeof(buf), 0);
             if (n <= 0) break;
             raw.append(buf, static_cast<size_t>(n));
             if (header_end == std::string::npos) {
@@ -229,7 +229,7 @@ private:
         std::string pkt = out.str();
         size_t sent = 0;
         while (sent < pkt.size()) {
-            int n = ::send(client, pkt.data() + sent, static_cast<int>(pkt.size() - sent), 0);
+            auto n = ::send(client, pkt.data() + sent, static_cast<int>(pkt.size() - sent), 0);
             if (n <= 0) break;
             sent += static_cast<size_t>(n);
         }

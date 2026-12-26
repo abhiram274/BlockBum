@@ -23,6 +23,7 @@
 #include <filesystem>
 #include "blockbum/core/blockchain.hpp"
 #include "blockbum/core/wallet_scanner.hpp"
+#include "blockbum/crypto/bip39.hpp"
 #include "blockbum/storage/file_storage.hpp"
 
 namespace blockbum::qt {
@@ -211,7 +212,7 @@ void MainWindow::createNewWallet() {
     QString numbered_phrase;
     for (size_t i = 0; i < words.size(); ++i) {
         numbered_phrase += QString("%1. %2%3")
-            .arg(i + 1)
+            .arg(static_cast<qulonglong>(i + 1))
             .arg(QString::fromStdString(words[i]))
             .arg(((i + 1) % 3 == 0) ? "\n" : "   ");
     }
@@ -223,8 +224,8 @@ void MainWindow::createNewWallet() {
     std::vector<QLineEdit*> challenge_edits;
     for (size_t idx : challenge_indices) {
         auto* edit = new QLineEdit(&verify_dlg);
-        edit->setPlaceholderText(QString("Enter word #%1").arg(idx + 1));
-        form->addRow(QString("Verify Word #%1:").arg(idx + 1), edit);
+        edit->setPlaceholderText(QString("Enter word #%1").arg(static_cast<qulonglong>(idx + 1)));
+        form->addRow(QString("Verify Word #%1:").arg(static_cast<qulonglong>(idx + 1)), edit);
         challenge_edits.push_back(edit);
     }
     layout->addLayout(form);
@@ -244,7 +245,7 @@ void MainWindow::createNewWallet() {
             QString entered = challenge_edits[i]->text().trimmed().toLower();
             if (entered.toStdString() != words[challenge_indices[i]]) {
                 QMessageBox::warning(&verify_dlg, "Verification Failed",
-                    QString("Word #%1 does not match.").arg(challenge_indices[i] + 1));
+                    QString("Word #%1 does not match.").arg(static_cast<qulonglong>(challenge_indices[i] + 1)));
                 return;
             }
         }

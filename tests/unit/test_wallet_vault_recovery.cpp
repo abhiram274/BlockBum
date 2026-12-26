@@ -16,6 +16,7 @@
 #include "blockbum/rpc/rpc_server.hpp"
 #include "blockbum/storage/file_storage.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -248,7 +249,7 @@ TEST(WalletVaultRecoveryTest, PortableBackupExportVerifyRestoreAndSpendAcrossNod
         ASSERT_TRUE(coord_a.assemble_produce_and_submit(b2).accepted);
 
         // Export portable encrypted backup using an independent export password
-        vault_a.export_backup(backup_file, "PortableExport#999", kdf);
+        (void)vault_a.export_backup(backup_file, "PortableExport#999", kdf);
         vault_a.lock();
     }
 

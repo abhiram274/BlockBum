@@ -49,7 +49,7 @@ std::string prompt_secret_line(const std::string& prompt_text) {
         }
     }
 #else
-    if (isatty(fileno(stdin))) {
+    if (isatty(STDIN_FILENO)) {
         termios oldt{};
         if (tcgetattr(STDIN_FILENO, &oldt) == 0) {
             termios newt = oldt;
