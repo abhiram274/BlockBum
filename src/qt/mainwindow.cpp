@@ -424,23 +424,68 @@ void MainWindow::restoreFromBackupFile() {
         this, "Backup Password", "Enter the password that encrypts this backup:", QLineEdit::Password, "", &ok);
     if (!ok || b_pw.isEmpty()) return;
 
+    std::string bp_std = b_pw.toStdString();
+    auto ver = crypto::WalletVault::verify_backup(std::filesystem::path(src.toStdString()), bp_std);
+    if (!ver.valid) {
+        crypto::secure_wipe(bp_std.data(), bp_std.size());
+        QMessageBox::critical(this, "Backup Verification Failed", QString::fromStdString(ver.error));
+        return;
+    }
+
+    auto verify_choice = QMessageBox::question(
+        this,
+        "Verify Restored Wallet",
+        QString("Verified Backup v%1 (%2)\n"
+                "Fingerprint: %3\nAccounts: %4 | Addresses: %5\n\n"
+                "Confirm restoring this original wallet?")
+            .arg(ver.format_version)
+            .arg(QString::fromStdString(ver.network_id))
+            .arg(QString::fromStdString(ver.fingerprint))
+            .arg(static_cast<qulonglong>(ver.account_count))
+            .arg(static_cast<qulonglong>(ver.address_count)),
+        QMessageBox::Yes | QMessageBox::No);
+    if (verify_choice != QMessageBox::Yes) {
+        crypto::secure_wipe(bp_std.data(), bp_std.size());
+        return;
+    }
+
+    const std::filesystem::path dest_path(vault_path_.toStdString());
+    bool allow_overwrite = false;
+    if (std::filesystem::exists(dest_path)) {
+        auto ow_choice = QMessageBox::warning(
+            this,
+            "Confirm Overwrite Existing Wallet",
+            QString("An existing wallet already exists at:\n%1\n\n"
+                    "Overwrite it with this restored backup? Previous local keys will be replaced.")
+                .arg(vault_path_),
+            QMessageBox::Yes | QMessageBox::No);
+        if (ow_choice != QMessageBox::Yes) {
+            crypto::secure_wipe(bp_std.data(), bp_std.size());
+            return;
+        }
+        allow_overwrite = true;
+    }
+
     QString new_pw = QInputDialog::getText(
         this, "Local Vault Password", "Set password for local restored vault (min 8 chars):", QLineEdit::Password, "", &ok);
-    if (!ok || new_pw.isEmpty()) return;
+    if (!ok || new_pw.isEmpty()) {
+        crypto::secure_wipe(bp_std.data(), bp_std.size());
+        return;
+    }
 
     try {
-        std::string bp_std = b_pw.toStdString();
         std::string np_std = new_pw.toStdString();
         auto v = std::make_unique<crypto::WalletVault>(crypto::WalletVault::restore_from_backup(
             std::filesystem::path(src.toStdString()), bp_std,
-            std::filesystem::path(vault_path_.toStdString()), np_std,
-            crypto::WalletVault::KdfParams::standard(), true));
+            dest_path, np_std,
+            crypto::WalletVault::KdfParams::standard(), allow_overwrite));
         crypto::secure_wipe(bp_std.data(), bp_std.size());
         crypto::secure_wipe(np_std.data(), np_std.size());
 
         vault_ = std::move(v);
         rescanBlockchain();
     } catch (const std::exception& e) {
+        crypto::secure_wipe(bp_std.data(), bp_std.size());
         QMessageBox::critical(this, "Restore Failed", QString::fromUtf8(e.what()));
     }
 }
@@ -449,7 +494,7 @@ void MainWindow::restoreFromRecoveryPhrase() {
     bool ok = false;
     QString mnemonic = QInputDialog::getMultiLineText(
         this, "Restore from BIP-39 Recovery Phrase",
-        "Enter your 12 or 24-word recovery phrase:", "", &ok);
+        "Enter your 12 or 24-word recovery phrase (never sent to any server):", "", &ok);
     if (!ok || mnemonic.trimmed().isEmpty()) return;
 
     QString pass39 = QInputDialog::getText(
@@ -457,17 +502,67 @@ void MainWindow::restoreFromRecoveryPhrase() {
         "Enter optional BIP-39 passphrase (blank if none):", QLineEdit::Password, "", &ok);
     if (!ok) pass39.clear();
 
+    std::string mn_std = mnemonic.trimmed().toStdString();
+    std::string p39_std = pass39.toStdString();
+    std::string preview_fp;
+    std::string preview_addr;
+    try {
+        auto probe = crypto::HDWallet::restore_from_mnemonic(mn_std, p39_std);
+        preview_addr = probe.derive_address(0U, 0U, 0U).address;
+        preview_fp = probe.non_sensitive_fingerprint();
+        probe.lock();
+    } catch (const std::exception& e) {
+        crypto::secure_wipe(mn_std.data(), mn_std.size());
+        crypto::secure_wipe(p39_std.data(), p39_std.size());
+        QMessageBox::critical(this, "Invalid Recovery Phrase", QString::fromUtf8(e.what()));
+        return;
+    }
+
+    auto verify_choice = QMessageBox::question(
+        this,
+        "Verify Restored Wallet",
+        QString("Reconstructed Original Wallet:\n"
+                "Fingerprint: %1\nPrimary Address (m/44'/8888'/0'/0'/0'):\n%2\n\n"
+                "Confirm this matches your original wallet?")
+            .arg(QString::fromStdString(preview_fp))
+            .arg(QString::fromStdString(preview_addr)),
+        QMessageBox::Yes | QMessageBox::No);
+    if (verify_choice != QMessageBox::Yes) {
+        crypto::secure_wipe(mn_std.data(), mn_std.size());
+        crypto::secure_wipe(p39_std.data(), p39_std.size());
+        return;
+    }
+
+    const std::filesystem::path dest_path(vault_path_.toStdString());
+    bool allow_overwrite = false;
+    if (std::filesystem::exists(dest_path)) {
+        auto ow_choice = QMessageBox::warning(
+            this,
+            "Confirm Overwrite Existing Wallet",
+            QString("An existing wallet already exists at:\n%1\n\nOverwrite it with this restored wallet?")
+                .arg(vault_path_),
+            QMessageBox::Yes | QMessageBox::No);
+        if (ow_choice != QMessageBox::Yes) {
+            crypto::secure_wipe(mn_std.data(), mn_std.size());
+            crypto::secure_wipe(p39_std.data(), p39_std.size());
+            return;
+        }
+        allow_overwrite = true;
+    }
+
     QString local_pw = QInputDialog::getText(
         this, "Local Vault Password", "Set password for restored local vault (min 8 chars):", QLineEdit::Password, "", &ok);
-    if (!ok || local_pw.isEmpty()) return;
+    if (!ok || local_pw.isEmpty()) {
+        crypto::secure_wipe(mn_std.data(), mn_std.size());
+        crypto::secure_wipe(p39_std.data(), p39_std.size());
+        return;
+    }
 
     try {
-        std::string mn_std = mnemonic.trimmed().toStdString();
-        std::string p39_std = pass39.toStdString();
         std::string lp_std = local_pw.toStdString();
         auto v = std::make_unique<crypto::WalletVault>(crypto::WalletVault::restore_from_mnemonic(
-            std::filesystem::path(vault_path_.toStdString()), lp_std, mn_std, p39_std,
-            crypto::WalletVault::KdfParams::standard(), true));
+            dest_path, lp_std, mn_std, p39_std,
+            crypto::WalletVault::KdfParams::standard(), allow_overwrite));
         crypto::secure_wipe(mn_std.data(), mn_std.size());
         crypto::secure_wipe(p39_std.data(), p39_std.size());
         crypto::secure_wipe(lp_std.data(), lp_std.size());
@@ -475,6 +570,8 @@ void MainWindow::restoreFromRecoveryPhrase() {
         vault_ = std::move(v);
         rescanBlockchain();
     } catch (const std::exception& e) {
+        crypto::secure_wipe(mn_std.data(), mn_std.size());
+        crypto::secure_wipe(p39_std.data(), p39_std.size());
         QMessageBox::critical(this, "Mnemonic Restore Failed", QString::fromUtf8(e.what()));
     }
 }

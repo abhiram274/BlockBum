@@ -553,3 +553,78 @@ TEST(WalletVaultRecoveryTest, BackupExportFailureModesVersionGuardAndNoSecretLea
     imported.lock();
     std::filesystem::remove_all(dir);
 }
+
+// ============================================================================
+// 7. 12-Word & 24-Word Restoration Parity + Existing Wallet Overwrite Guard
+// ============================================================================
+TEST(WalletVaultRecoveryTest, RestoreTwelveAndTwentyFourWordParityAndOverwriteGuard) {
+    auto dir = make_temp_dir("restore_guard");
+    auto v12_path = dir / "restored12.bbwallet";
+    auto v24_path = dir / "restored24.bbwallet";
+    auto backup_path = dir / "portable.bbwallet";
+    auto kdf = WalletVault::KdfParams::fast_for_testing();
+    auto crypto = std::make_shared<StandardCryptoEngine>();
+
+    // Original 12-word wallet -> derive multi-account addresses
+    std::string m12;
+    std::string fp12, addr12_a0, addr12_a1;
+    {
+        WalletVault orig12 = WalletVault::create_new(dir / "orig12.bbwallet", "OrigPass12!", 12, "opt12", m12, kdf);
+        fp12 = orig12.fingerprint();
+        addr12_a0 = orig12.addresses().front().address;
+        addr12_a1 = orig12.create_account("Savings").label;
+        auto a1_addr = orig12.addresses().back().address;
+        addr12_a1 = a1_addr;
+        (void)orig12.export_backup(backup_path, "Backup12Pass!", kdf);
+        orig12.lock();
+    }
+
+    // Restore 12-word wallet on fresh path -> identical fingerprint and addresses
+    WalletVault rest12 = WalletVault::restore_from_mnemonic(v12_path, "NewLocal12!", m12, "opt12", kdf, false);
+    EXPECT_EQ(rest12.fingerprint(), fp12);
+    EXPECT_EQ(rest12.addresses().front().address, addr12_a0);
+    EXPECT_EQ(rest12.derive_address(1U, 0U, 0U).address, addr12_a1);
+
+    // Overwrite guard MUST reject overwriting existing wallet when overwrite == false
+    EXPECT_THROW(
+        (void)WalletVault::restore_from_mnemonic(v12_path, "NewLocal12!", m12, "opt12", kdf, false),
+        std::runtime_error);
+    EXPECT_THROW(
+        (void)WalletVault::restore_from_backup(backup_path, "Backup12Pass!", v12_path, "NewLocal12!", kdf, false),
+        std::runtime_error);
+
+    // Explicit overwrite == true succeeds when confirmed
+    WalletVault overwritten = WalletVault::restore_from_backup(
+        backup_path, "Backup12Pass!", v12_path, "ConfirmedOverwrite#1", kdf, true);
+    EXPECT_EQ(overwritten.fingerprint(), fp12);
+    EXPECT_EQ(overwritten.accounts().size(), 2U);
+
+    // 24-word deterministic restoration + exact multi-account equality across separate vaults
+    std::string m24;
+    std::string fp24, addr24;
+    {
+        WalletVault orig24 = WalletVault::create_new(dir / "orig24.bbwallet", "OrigPass24!", 24, "", m24, kdf);
+        fp24 = orig24.fingerprint();
+        addr24 = orig24.addresses().front().address;
+        orig24.lock();
+    }
+    WalletVault rest24 = WalletVault::restore_from_mnemonic(v24_path, "FreshLocal24!", m24, "", kdf, false);
+    EXPECT_EQ(rest24.fingerprint(), fp24);
+    EXPECT_EQ(rest24.addresses().front().address, addr24);
+
+    // Verify restored wallet can sign & verify a valid Ed25519 transaction
+    Transaction tx{};
+    tx.version = 1;
+    tx.timestamp = 1700000100ULL;
+    tx.recipient = addr12_a0;
+    tx.amount = 1000ULL;
+    tx.fee = 1000ULL;
+    tx.nonce = 1ULL;
+    ASSERT_TRUE(rest24.sign_transaction(tx, addr24, *crypto));
+    EXPECT_TRUE(crypto->verify(tx.serialize_for_id(), tx.signature, tx.sender_pubkey));
+
+    rest12.lock();
+    overwritten.lock();
+    rest24.lock();
+    std::filesystem::remove_all(dir);
+}

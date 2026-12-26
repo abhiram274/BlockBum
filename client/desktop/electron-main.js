@@ -134,7 +134,21 @@ app.whenReady().then(() => {
   ipcMain.handle('vault:beginCreate', (_e, opts) => getVaultService().beginWalletCreation(opts));
   ipcMain.handle('vault:cancelCreate', () => getVaultService().cancelWalletCreation());
   ipcMain.handle('vault:completeCreate', (_e, opts) => getVaultService().completeWalletCreation(opts));
+  ipcMain.handle('vault:previewMnemonic', (_e, opts) => getVaultService().previewRestoreMnemonic(opts));
   ipcMain.handle('vault:restoreMnemonic', (_e, opts) => getVaultService().restoreFromMnemonic(opts));
+  ipcMain.handle('vault:pickBackupFile', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Select Portable BlockBum HD Vault Backup',
+      filters: [{ name: 'BlockBum Encrypted Backup', extensions: ['bbvault.json', 'json'] }],
+      properties: ['openFile']
+    });
+    if (res.canceled || !res.filePaths || res.filePaths.length === 0) return { canceled: true };
+    return { canceled: false, filePath: res.filePaths[0] };
+  });
+  ipcMain.handle('vault:previewBackupFile', (_e, opts) => getVaultService().previewRestoreBackupFile(opts));
+  ipcMain.handle('vault:restoreBackupPath', (_e, opts) => getVaultService().restoreFromBackupFile(opts));
+  ipcMain.handle('vault:checkNode', (_e, opts) => getVaultService().checkNodeConnection(opts));
+  ipcMain.handle('vault:syncNode', (_e, opts) => getVaultService().syncWithNode(opts));
   ipcMain.handle('vault:unlock', (_e, opts) => getVaultService().unlockVault(opts));
   ipcMain.handle('vault:lock', () => getVaultService().lockVault());
   ipcMain.handle('vault:createAccount', (_e, opts) => getVaultService().createAccount(opts));

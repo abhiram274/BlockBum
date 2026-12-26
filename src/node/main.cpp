@@ -481,15 +481,45 @@ int main(int argc, char* argv[]) {
         std::string file_path = get_arg("--file");
         std::string vault_path = get_arg("--vault", "data/wallet/default.bbwallet");
         uint32_t gap = static_cast<uint32_t>(std::stoul(get_arg("--gap", "20")));
+        bool allow_overwrite = false;
+        for (int i = 2; i < argc; ++i) {
+            if (std::string(argv[i]) == "--overwrite") allow_overwrite = true;
+        }
         if (file_path.empty()) {
             std::cerr << "Error: --file <backup_path> required\n";
             return 1;
         }
         try {
             std::string b_pw = prompt_secret_line("Backup Password: ");
+            auto ver = blockbum::crypto::WalletVault::verify_backup(file_path, b_pw);
+            if (!ver.valid) {
+                blockbum::crypto::secure_wipe(b_pw.data(), b_pw.size());
+                std::cerr << "Error: Backup integrity verification failed: " << ver.error << "\n";
+                return 1;
+            }
+            std::cout << "[VERIFIED] Backup format v" << ver.format_version
+                      << " | Network: " << ver.network_id
+                      << " | Fingerprint: " << ver.fingerprint
+                      << " | Accounts: " << ver.account_count
+                      << " | Addresses: " << ver.address_count << "\n";
+
+            if (std::filesystem::exists(vault_path) && !allow_overwrite) {
+                std::cout << "WARNING: An existing wallet exists at " << vault_path << ".\n"
+                          << "Type OVERWRITE to replace it (or cancel with Ctrl+C): " << std::flush;
+                std::string ans;
+                std::getline(std::cin, ans);
+                if (ans != "OVERWRITE") {
+                    blockbum::crypto::secure_wipe(b_pw.data(), b_pw.size());
+                    std::cerr << "Aborted: existing wallet was not overwritten.\n";
+                    return 1;
+                }
+                allow_overwrite = true;
+            }
+
             std::string new_pw = prompt_confirmed_password("New Local Vault Password (min 8 chars)");
             auto vault = blockbum::crypto::WalletVault::restore_from_backup(
-                file_path, b_pw, vault_path, new_pw);
+                file_path, b_pw, vault_path, new_pw,
+                blockbum::crypto::WalletVault::KdfParams::standard(), allow_overwrite);
             blockbum::crypto::secure_wipe(b_pw.data(), b_pw.size());
             blockbum::crypto::secure_wipe(new_pw.data(), new_pw.size());
 
@@ -506,12 +536,39 @@ int main(int argc, char* argv[]) {
     } else if (command == "wallet-restore-phrase") {
         std::string vault_path = get_arg("--vault", "data/wallet/default.bbwallet");
         uint32_t gap = static_cast<uint32_t>(std::stoul(get_arg("--gap", "20")));
+        bool allow_overwrite = false;
+        for (int i = 2; i < argc; ++i) {
+            if (std::string(argv[i]) == "--overwrite") allow_overwrite = true;
+        }
         try {
             std::string mnemonic = prompt_secret_line("Enter 12 or 24-word BIP-39 Recovery Phrase: ");
             std::string pass39 = prompt_secret_line("Optional BIP-39 Passphrase (press Enter for none): ");
+            {
+                auto probe = blockbum::crypto::HDWallet::restore_from_mnemonic(mnemonic, pass39);
+                auto primary = probe.derive_address(0U, 0U, 0U);
+                std::cout << "[VERIFIED PHRASE] Fingerprint: " << probe.non_sensitive_fingerprint()
+                          << " | Primary Address (" << primary.derivation_path << "): " << primary.address << "\n";
+                probe.lock();
+            }
+
+            if (std::filesystem::exists(vault_path) && !allow_overwrite) {
+                std::cout << "WARNING: An existing wallet exists at " << vault_path << ".\n"
+                          << "Type OVERWRITE to replace it (or cancel with Ctrl+C): " << std::flush;
+                std::string ans;
+                std::getline(std::cin, ans);
+                if (ans != "OVERWRITE") {
+                    blockbum::crypto::secure_wipe(mnemonic.data(), mnemonic.size());
+                    blockbum::crypto::secure_wipe(pass39.data(), pass39.size());
+                    std::cerr << "Aborted: existing wallet was not overwritten.\n";
+                    return 1;
+                }
+                allow_overwrite = true;
+            }
+
             std::string new_pw = prompt_confirmed_password("New Local Vault Password (min 8 chars)");
             auto vault = blockbum::crypto::WalletVault::restore_from_mnemonic(
-                vault_path, new_pw, mnemonic, pass39);
+                vault_path, new_pw, mnemonic, pass39,
+                blockbum::crypto::WalletVault::KdfParams::standard(), allow_overwrite);
             blockbum::crypto::secure_wipe(mnemonic.data(), mnemonic.size());
             blockbum::crypto::secure_wipe(pass39.data(), pass39.size());
             blockbum::crypto::secure_wipe(new_pw.data(), new_pw.size());

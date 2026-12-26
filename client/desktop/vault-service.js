@@ -1,5 +1,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -134,25 +136,115 @@ class DesktopVaultService {
     return this._initializeAndSaveFromSeed(HDWallet, seed64, password, accountLabel);
   }
 
+  async previewRestoreMnemonic({ mnemonic, bip39Passphrase = '' }) {
+    const { HDWallet, Bip39 } = await loadHdSdk();
+    const val = Bip39.validateMnemonic(String(mnemonic || ''));
+    if (!val.isValid) {
+      throw new Error(`Invalid recovery phrase (${val.status}): ${val.detail}`);
+    }
+    const seed64 = Bip39.mnemonicToSeed(mnemonic, bip39Passphrase || '');
+    const probe = HDWallet.fromMasterSeed(seed64);
+    wipeBuffer(seed64);
+    try {
+      const a0 = probe.deriveAddress(0, 0, 0);
+      const a0_1 = probe.deriveAddress(0, 0, 1);
+      const a1 = probe.deriveAddress(1, 0, 0);
+      const fp = probe.nonSensitiveFingerprint();
+      return {
+        valid: true,
+        wordCount: val.wordCount,
+        hasPassphrase: Boolean(bip39Passphrase && bip39Passphrase.length > 0),
+        fingerprint: fp,
+        derivationScheme: 'SLIP-0010 Ed25519',
+        derivationPath: "m/44'/8888'/account'/change'/index'",
+        primaryAddress: a0.address,
+        primaryPath: a0.derivationPath,
+        publicKeyHex: Buffer.from(a0.publicKey).toString('hex'),
+        previewAddresses: [
+          { path: a0.derivationPath, address: a0.address, label: 'Account 0 #0' },
+          { path: a0_1.derivationPath, address: a0_1.address, label: 'Account 0 #1' },
+          { path: a1.derivationPath, address: a1.address, label: 'Account 1 #0' }
+        ],
+        vaultExists: fs.existsSync(this.defaultVaultPath),
+        vaultPath: this.defaultVaultPath
+      };
+    } finally {
+      probe.lock();
+    }
+  }
+
   async restoreFromMnemonic({
     mnemonic,
     bip39Passphrase = '',
     password,
     accountLabel = 'Primary',
-    overwrite = true
+    overwrite = false
   }) {
     this._validatePassword(password);
     if (!overwrite && fs.existsSync(this.defaultVaultPath)) {
-      throw new Error('A saved vault already exists.');
+      throw new Error('Existing wallet vault detected. Explicit confirmation is required to overwrite it.');
     }
 
     const { HDWallet, Bip39 } = await loadHdSdk();
     const val = Bip39.validateMnemonic(mnemonic);
     if (!val.isValid) {
-      throw new Error(`Invalid recovery phrase: ${val.detail}`);
+      throw new Error(`Invalid recovery phrase (${val.status}): ${val.detail}`);
     }
     const seed64 = Bip39.mnemonicToSeed(mnemonic, bip39Passphrase || '');
     return this._initializeAndSaveFromSeed(HDWallet, seed64, password, accountLabel);
+  }
+
+  async previewRestoreBackupFile({ srcPath, backupPassword }) {
+    if (!srcPath || !fs.existsSync(srcPath)) {
+      throw new Error('Selected backup file does not exist.');
+    }
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(srcPath, 'utf8'));
+    } catch {
+      throw new Error('Corrupted backup file: invalid JSON encoding.');
+    }
+    const { payload } = this._decryptVaultObject(raw, backupPassword);
+    const { HDWallet } = await loadHdSdk();
+    const seed64 = Buffer.from(payload.masterSeedHex, 'hex');
+    const probe = HDWallet.fromMasterSeed(new Uint8Array(seed64));
+    wipeBuffer(seed64);
+    try {
+      const addresses = Array.isArray(payload.addresses) ? payload.addresses : [];
+      for (const a of addresses) {
+        const rederived = probe.deriveAddress(a.account, a.change, a.index);
+        if (rederived.address !== a.address) {
+          throw new Error('Backup integrity check failed: derived address mismatch.');
+        }
+      }
+      const primary = addresses[0] || probe.deriveAddress(0, 0, 0);
+      return {
+        valid: true,
+        formatVersion: raw.header.formatVersion,
+        minReaderVersion: raw.header.minReaderVersion,
+        networkId: raw.header.networkId || 'blockbum-mainnet',
+        chainId: raw.header.chainId || 8888,
+        derivationScheme: raw.header.derivationScheme || 'SLIP-0010 Ed25519',
+        derivationPath: raw.header.derivationSchema || "m/44'/8888'/account'/change'/index'",
+        backupCreatedAt: raw.header.backupCreatedAt || null,
+        fingerprint: probe.nonSensitiveFingerprint(),
+        primaryAddress: primary.address,
+        primaryPath: primary.derivationPath || "m/44'/8888'/0'/0'/0'",
+        accounts: Array.isArray(payload.accounts) ? payload.accounts : [],
+        addresses: addresses.map((a) => ({
+          account: a.account,
+          change: a.change,
+          index: a.index,
+          derivationPath: a.derivationPath,
+          address: a.address,
+          label: a.label
+        })),
+        vaultExists: fs.existsSync(this.defaultVaultPath),
+        vaultPath: this.defaultVaultPath
+      };
+    } finally {
+      probe.lock();
+    }
   }
 
   async unlockVault({ password }) {
@@ -382,9 +474,17 @@ class DesktopVaultService {
     return { ok: true, fingerprint: this.activeWallet.nonSensitiveFingerprint() };
   }
 
-  async restoreFromBackupFile({ srcPath, backupPassword, localPassword }) {
+  async restoreFromBackupFile({ srcPath, backupPassword, localPassword, overwrite = false }) {
     this._validatePassword(localPassword);
-    const raw = JSON.parse(fs.readFileSync(srcPath, 'utf8'));
+    if (!overwrite && fs.existsSync(this.defaultVaultPath)) {
+      throw new Error('Existing wallet vault detected. Explicit confirmation is required to overwrite it.');
+    }
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(srcPath, 'utf8'));
+    } catch {
+      throw new Error('Corrupted backup file: invalid JSON encoding.');
+    }
     const { payload } = this._decryptVaultObject(raw, backupPassword);
     const { HDWallet } = await loadHdSdk();
     const seed64 = Buffer.from(payload.masterSeedHex, 'hex');
@@ -395,6 +495,268 @@ class DesktopVaultService {
       payload.accounts[0]?.label || 'Primary',
       payload
     );
+  }
+
+  async checkNodeConnection({ nodeUrl, authToken = '' }) {
+    const info = await this._callNodeRpc(nodeUrl, 'blockbum_getNodeInfo', {}, authToken);
+    return {
+      connected: true,
+      network: info.network || 'blockbum',
+      version: info.version || 'unknown',
+      currentHeight: Number(info.current_height || 0),
+      tipHash: String(info.tip_hash || ''),
+      peerCount: Number(info.peer_count || 0),
+      syncStatus: String(info.sync_status || 'synced')
+    };
+  }
+
+  async syncWithNode({ nodeUrl, authToken = '', gapLimit = 20, maxAccounts = 3 }) {
+    this._requireUnlocked();
+    const nodeInfo = await this.checkNodeConnection({ nodeUrl, authToken });
+    const tipHeight = nodeInfo.currentHeight;
+
+    // Pre-derive deterministic lookahead window across configured accounts (external & change)
+    const ensureWindow = (acc, chg, startIdx) => {
+      for (let i = 0; i < gapLimit; i++) {
+        const idx = startIdx + i;
+        const pathStr = `m/44'/8888'/${acc}'/${chg}'/${idx}'`;
+        if (!this.activeMeta.addresses.some((a) => a.derivationPath === pathStr)) {
+          const info = this.activeWallet.deriveAddress(acc, chg, idx);
+          this.activeMeta.addresses.push({
+            account: acc,
+            change: chg,
+            index: idx,
+            derivationPath: info.derivationPath,
+            address: info.address,
+            publicKeyHex: Buffer.from(info.publicKey).toString('hex'),
+            label: `${acc === 0 ? 'Primary' : `Account ${acc}`}${chg === 1 ? ' Change' : ''} #${idx}`
+          });
+        }
+      }
+    };
+
+    for (let acc = 0; acc < maxAccounts; acc++) {
+      ensureWindow(acc, 0, 0);
+      ensureWindow(acc, 1, 0);
+    }
+
+    const addrState = new Map();
+    const registerWatch = () => {
+      for (const a of this.activeMeta.addresses) {
+        if (!addrState.has(a.address)) {
+          addrState.set(a.address, {
+            ...a,
+            balanceAtomic: 0,
+            nonce: 0,
+            used: false
+          });
+        }
+      }
+    };
+    registerWatch();
+
+    const txHistory = [];
+    const seenKeys = new Set();
+    let scannedBlocks = 0;
+    const batchSize = 100;
+
+    for (let start = 0; start <= tipHeight; start += batchSize) {
+      const range = await this._callNodeRpc(
+        nodeUrl,
+        'blockbum_getBlocksRange',
+        { start_height: start, count: batchSize },
+        authToken
+      );
+      const blocks = Array.isArray(range.blocks) ? range.blocks : [];
+      for (const blk of blocks) {
+        scannedBlocks++;
+        const bh = Number(blk.height || 0);
+        const txs = Array.isArray(blk.transactions) ? blk.transactions : [];
+        for (let i = 0; i < txs.length; i++) {
+          const tx = txs[i];
+          const amount = Number(tx.amount_atomic || 0);
+          const fee = Number(tx.fee_atomic || 0);
+          const nonce = Number(tx.nonce || 0);
+          const isCoinbase = bh > 0 && i === 0 && (tx.sender === 'coinbase' || String(tx.sender || '').startsWith('coinbase'));
+
+          const recState = addrState.get(tx.recipient);
+          if (recState && amount > 0) {
+            const dir = isCoinbase ? 'reward' : 'receive';
+            const k = `${bh}:${tx.tx_id}:${tx.recipient}:${dir}`;
+            if (!seenKeys.has(k)) {
+              seenKeys.add(k);
+              recState.balanceAtomic += amount;
+              recState.used = true;
+              txHistory.push({
+                tx_id: tx.tx_id,
+                type: dir,
+                counterparty: tx.sender,
+                walletAddress: tx.recipient,
+                derivationPath: recState.derivationPath,
+                amount_bum: amount / 1_000_000,
+                fee_bum: fee / 1_000_000,
+                timestamp: String(tx.timestamp || ''),
+                status: 'confirmed',
+                block_height: bh
+              });
+              ensureWindow(recState.account, recState.change, recState.index + 1);
+              registerWatch();
+            }
+          }
+
+          if (!isCoinbase) {
+            const sendState = addrState.get(tx.sender);
+            if (sendState) {
+              const k = `${bh}:${tx.tx_id}:${tx.sender}:send`;
+              if (!seenKeys.has(k)) {
+                seenKeys.add(k);
+                sendState.balanceAtomic = Math.max(0, sendState.balanceAtomic - (amount + fee));
+                sendState.nonce = Math.max(sendState.nonce, nonce);
+                sendState.used = true;
+                txHistory.push({
+                  tx_id: tx.tx_id,
+                  type: 'send',
+                  counterparty: tx.recipient,
+                  walletAddress: tx.sender,
+                  derivationPath: sendState.derivationPath,
+                  amount_bum: amount / 1_000_000,
+                  fee_bum: fee / 1_000_000,
+                  timestamp: String(tx.timestamp || ''),
+                  status: 'confirmed',
+                  block_height: bh
+                });
+                ensureWindow(sendState.account, sendState.change, sendState.index + 1);
+                registerWatch();
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Keep used addresses + Account 0 primary + any explicitly named accounts
+    const usedAccounts = new Set([0]);
+    const maxIndexMap = new Map();
+    for (const st of addrState.values()) {
+      if (st.used) {
+        usedAccounts.add(st.account);
+        const key = `${st.account}:${st.change}`;
+        maxIndexMap.set(key, Math.max(maxIndexMap.get(key) || 0, st.index + 1));
+      }
+    }
+
+    const retainedAddresses = [];
+    for (const a of this.activeMeta.addresses) {
+      const st = addrState.get(a.address);
+      const isPrimary0 = a.account === 0 && a.change === 0 && a.index === 0;
+      const explicitAccount = this.activeMeta.accounts.some((ac) => ac.accountIndex === a.account);
+      if ((st && st.used) || isPrimary0 || (explicitAccount && a.index === 0 && a.change === 0)) {
+        retainedAddresses.push({
+          ...a,
+          used: Boolean(st && st.used),
+          balanceAtomic: st ? st.balanceAtomic : 0,
+          nonce: st ? st.nonce : 0
+        });
+      }
+    }
+
+    for (const accNum of Array.from(usedAccounts).sort((x, y) => x - y)) {
+      let accEntry = this.activeMeta.accounts.find((ac) => ac.accountIndex === accNum);
+      if (!accEntry) {
+        accEntry = {
+          accountIndex: accNum,
+          label: accNum === 0 ? 'Primary' : `Account ${accNum}`,
+          nextExternalIndex: 0,
+          nextInternalIndex: 0
+        };
+        this.activeMeta.accounts.push(accEntry);
+      }
+      accEntry.nextExternalIndex = Math.max(accNum === 0 ? 1 : 0, maxIndexMap.get(`${accNum}:0`) || 0);
+      accEntry.nextInternalIndex = maxIndexMap.get(`${accNum}:1`) || 0;
+    }
+    this.activeMeta.accounts.sort((a, b) => a.accountIndex - b.accountIndex);
+    this.activeMeta.addresses = retainedAddresses;
+    this.activeMeta.lastScannedHeight = tipHeight;
+    this._persistCurrentVault();
+
+    const totalBalanceAtomic = retainedAddresses.reduce((sum, a) => sum + Number(a.balanceAtomic || 0), 0);
+    return {
+      synced: true,
+      tipHeight,
+      blocksScanned: scannedBlocks,
+      usedAddressCount: retainedAddresses.filter((a) => a.used).length,
+      totalBalanceAtomic,
+      totalBalanceBum: totalBalanceAtomic / 1_000_000,
+      transactions: txHistory.reverse(),
+      summary: this._publicSummary()
+    };
+  }
+
+  _callNodeRpc(nodeUrl, method, params, authToken = '') {
+    return new Promise((resolve, reject) => {
+      let parsed;
+      try {
+        const clean = String(nodeUrl || '').trim().replace(/\/+$/, '');
+        parsed = new URL(`${clean}/rpc`);
+      } catch {
+        reject(new Error(`Invalid BlockBum node URL: ${nodeUrl}`));
+        return;
+      }
+
+      const payload = JSON.stringify({ jsonrpc: '2.0', id: '1', method, params });
+      const headers = {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload)
+      };
+      if (authToken) {
+        headers['Authorization'] = `Bearer ${authToken}`;
+      }
+
+      const transport = parsed.protocol === 'https:' ? https : http;
+      const req = transport.request(
+        {
+          hostname: parsed.hostname,
+          port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+          path: parsed.pathname + parsed.search,
+          method: 'POST',
+          headers,
+          timeout: 8000
+        },
+        (res) => {
+          let body = '';
+          res.on('data', (chunk) => { body += chunk; });
+          res.on('end', () => {
+            if (res.statusCode === 401) {
+              reject(new Error('Node RPC unauthorized: check RPC Bearer token.'));
+              return;
+            }
+            if (res.statusCode < 200 || res.statusCode >= 300) {
+              reject(new Error(`Node RPC HTTP ${res.statusCode}: ${body}`));
+              return;
+            }
+            try {
+              const json = JSON.parse(body);
+              if (json.error) {
+                reject(new Error(`Node RPC error: ${json.error.message || json.error.code}`));
+                return;
+              }
+              resolve(json.result);
+            } catch {
+              reject(new Error('Invalid JSON response from BlockBum node.'));
+            }
+          });
+        }
+      );
+
+      req.on('timeout', () => {
+        req.destroy(new Error('Connection to BlockBum node timed out.'));
+      });
+      req.on('error', (err) => {
+        reject(new Error(`Unable to reach BlockBum node at ${nodeUrl}: ${err.message}`));
+      });
+      req.write(payload);
+      req.end();
+    });
   }
 
   _initializeAndSaveFromSeed(HDWallet, seed64, password, accountLabel, existingPayload = null) {

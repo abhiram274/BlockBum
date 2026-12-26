@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { WalletWizardModal, WalletModalMode } from "./WalletWizardModal";
-import type { VaultPublicSummary } from "./vite-env";
+import type { NodeSyncResult, VaultPublicSummary } from "./vite-env";
 import {
   NodeStatus,
   WalletIdentity,
@@ -170,8 +170,11 @@ export const App: React.FC = () => {
   const [walletModalMode, setWalletModalMode] = useState<WalletModalMode>(null);
 
   useEffect(() => {
-    window.blockbumVault?.getStatus().then((st) => {
+    window.blockbumVault?.getStatus().then((st: VaultPublicSummary) => {
       setVaultStatus(st);
+      if (!st.exists) {
+        setWalletModalMode("welcome");
+      }
     }).catch(() => {});
   }, []);
 
@@ -411,19 +414,28 @@ export const App: React.FC = () => {
   // Handlers
   // ==========================================================================
 
-  const handleVaultUpdated = (summary: VaultPublicSummary, message: string) => {
+  const handleVaultUpdated = (summary: VaultPublicSummary, message: string, syncResult?: NodeSyncResult) => {
     setVaultStatus(summary);
     if (summary.addresses && summary.addresses.length > 0) {
       const mapped: WalletIdentity[] = summary.addresses.map((a) => ({
         alias: a.label || a.derivationPath,
         address: a.address,
         public_key: `0x${a.publicKeyHex}`,
-        balance_bum: 0.0,
-        nonce: 0,
+        balance_bum: a.balanceAtomic ? a.balanceAtomic / 1_000_000 : 0.0,
+        nonce: a.nonce || 0,
         recovery_phrase: "[Encrypted offline HD seed — never persisted unencrypted]"
       }));
       setIdentities(mapped);
-      setSelectedIdentity(mapped[0]);
+      const totalBum = syncResult ? syncResult.totalBalanceBum : mapped.reduce((s, i) => s + i.balance_bum, 0);
+      setSelectedIdentity({ ...mapped[0], balance_bum: totalBum });
+    }
+    if (syncResult) {
+      setTransactions(syncResult.transactions);
+      setNodeStatus((prev) => ({
+        ...prev,
+        status: "online",
+        chain_height: syncResult.tipHeight
+      }));
     }
     showToast(message);
   };
@@ -786,6 +798,7 @@ export const App: React.FC = () => {
             name: "File",
             items: [
               { label: "Create New HD Wallet...", action: () => setWalletModalMode("create") },
+              { label: "Restore Existing Wallet...", action: () => setWalletModalMode("restore_wizard") },
               { label: "Restore from Recovery Phrase...", action: () => setWalletModalMode("restore_phrase") },
               { label: "Unlock Encrypted Vault...", action: () => setWalletModalMode("unlock") },
               { label: "Lock Vault", action: () => handleLockVault() },
@@ -1068,10 +1081,10 @@ export const App: React.FC = () => {
                     + Create New HD Wallet
                   </button>
                   <button
-                    onClick={() => setWalletModalMode("restore_phrase")}
+                    onClick={() => setWalletModalMode("restore_wizard")}
                     style={{ padding: "6px 10px", fontSize: "12px", fontWeight: "bold", backgroundColor: "#F8FAFC", color: "#0F172A", border: "1px solid #CBD5E1", borderRadius: "3px", cursor: "pointer" }}
                   >
-                    Restore Phrase
+                    Restore Existing Wallet
                   </button>
                   {vaultStatus?.unlocked ? (
                     <>
@@ -2896,6 +2909,7 @@ export const App: React.FC = () => {
       <WalletWizardModal
         mode={walletModalMode}
         onClose={() => setWalletModalMode(null)}
+        onSwitchMode={setWalletModalMode}
         onVaultUpdated={handleVaultUpdated}
       />
     </div>
