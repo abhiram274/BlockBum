@@ -9,6 +9,7 @@
 #include <vector>
 #include <string>
 #include <iostream>
+#include <cstddef>
 #include <cstring>
 #include <utility>
 
@@ -410,7 +411,7 @@ private:
                     }
                 }
 
-                rx_buffer.erase(rx_buffer.begin(), rx_buffer.begin() + static_cast<ptrdiff_t>(total_msg_size));
+                rx_buffer.erase(rx_buffer.begin(), rx_buffer.begin() + static_cast<std::ptrdiff_t>(total_msg_size));
             }
         }
 

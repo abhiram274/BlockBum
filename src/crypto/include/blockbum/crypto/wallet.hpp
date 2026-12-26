@@ -8,6 +8,7 @@
 #include "blockbum/core/transaction.hpp"
 #include <string>
 #include <vector>
+#include <cstring>
 #include <memory>
 #include <filesystem>
 #include <fstream>

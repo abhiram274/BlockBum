@@ -1,6 +1,8 @@
 #pragma once
 
 #include "blockbum/storage/istorage.hpp"
+#include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -165,8 +167,8 @@ private:
             if (vlen > MAX_STORAGE_ENTRY_BYTES || end_pos - pos < vlen) {
                 memory_map_.clear(); corrupted_on_load_ = true; return;
             }
-            std::vector<uint8_t> val(raw.begin() + static_cast<ptrdiff_t>(pos),
-                                     raw.begin() + static_cast<ptrdiff_t>(pos + vlen));
+            std::vector<uint8_t> val(raw.begin() + static_cast<std::ptrdiff_t>(pos),
+                                     raw.begin() + static_cast<std::ptrdiff_t>(pos + vlen));
             pos += vlen;
 
             memory_map_[std::move(key)] = std::move(val);

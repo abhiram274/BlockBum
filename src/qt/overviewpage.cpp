@@ -1,7 +1,9 @@
 #include "overviewpage.hpp"
 #include <QHeaderView>
 #include <QApplication>
+#include <QBrush>
 #include <QClipboard>
+#include <QColor>
 #include <QFrame>
 
 namespace blockbum::qt {

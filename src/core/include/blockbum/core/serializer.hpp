@@ -1,6 +1,7 @@
 #pragma once
 
 #include "blockbum/core/types.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 #include <span>
@@ -116,8 +117,8 @@ public:
             throw std::runtime_error("Serialized byte array exceeds maximum allowed size");
         }
         check_available(len);
-        std::vector<uint8_t> bytes(data_.begin() + static_cast<ptrdiff_t>(offset_),
-                                   data_.begin() + static_cast<ptrdiff_t>(offset_ + len));
+        std::vector<uint8_t> bytes(data_.begin() + static_cast<std::ptrdiff_t>(offset_),
+                                   data_.begin() + static_cast<std::ptrdiff_t>(offset_ + len));
         offset_ += len;
         return bytes;
     }

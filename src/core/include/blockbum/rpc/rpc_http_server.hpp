@@ -229,7 +229,11 @@ private:
         std::string pkt = out.str();
         size_t sent = 0;
         while (sent < pkt.size()) {
+#if defined(_WIN32)
             auto n = ::send(client, pkt.data() + sent, static_cast<int>(pkt.size() - sent), 0);
+#else
+            auto n = ::send(client, pkt.data() + sent, pkt.size() - sent, 0);
+#endif
             if (n <= 0) break;
             sent += static_cast<size_t>(n);
         }
