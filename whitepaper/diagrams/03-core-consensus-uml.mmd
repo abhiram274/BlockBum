@@ -1,0 +1,84 @@
+classDiagram
+    direction TB
+
+    class Transaction {
+        +uint32 version
+        +string sender
+        +string recipient
+        +uint64 amount
+        +uint64 fee
+        +uint64 nonce
+        +Hash256 tx_id
+        +serialize_for_id() bytes
+        +deserialize(d) Transaction
+    }
+
+    class Block {
+        +BlockHeader header
+        +vector~Transaction~ transactions
+        +Hash256 block_hash
+        +serialize() bytes
+        +deserialize(d) Block
+    }
+
+    class BlockHeader {
+        +uint32 version
+        +uint64 height
+        +Hash256 previous_hash
+        +Hash256 merkle_root
+        +uint64 timestamp
+        +uint64 nonce
+    }
+
+    class NodeCoordinator {
+        +submit_transaction(tx)
+        +create_block_template(opts)
+        +assemble_produce_and_submit(opts)
+        +submit_block(block)
+        +rebuild_ledger_from_canonical_chain()
+    }
+
+    class Mempool {
+        +submit_transaction(tx, ledger, crypto)
+        +remove_confirmed(txs)
+        +revalidate_against_ledger(ledger, crypto)
+        +get_pending_entries()
+    }
+
+    class BlockAssembler {
+        +create_block_template(...) BlockAssemblyResult
+    }
+
+    class AccountLedger {
+        +get_balance(addr) uint64
+        +get_nonce(addr) uint64
+        +apply_block(block, crypto, proposer) bool
+        +verify_state_invariants() bool
+    }
+
+    class Blockchain {
+        +validate_block(block, prev) ValidationResult
+        +add_block_with_fork_choice(block, consensus)
+    }
+
+    class IConsensusEngine {
+        <<interface>>
+        +validate_block_consensus(block, parent) bool
+        +calculate_block_work(header) uint64
+    }
+
+    class RpcServer {
+        +handle_json_rpc(body)
+        +handle_http_request(method, path, body)
+        +get_blocks_range_json(start_h, count)
+    }
+
+    Block *-- BlockHeader
+    Block *-- Transaction
+    NodeCoordinator --> Mempool
+    NodeCoordinator --> BlockAssembler
+    NodeCoordinator --> AccountLedger
+    NodeCoordinator --> Blockchain
+    NodeCoordinator --> IConsensusEngine
+    RpcServer --> NodeCoordinator
+    RpcServer --> Blockchain

@@ -1,0 +1,43 @@
+flowchart TB
+    subgraph L1["1. User & Application Layer"]
+        direction LR
+        CLI["blockbum_node CLI"]
+        RPC["RpcHttpServer + RpcServer (JSON-RPC 2.0 / REST)"]
+        QT["Qt Core Desktop (src/qt)"]
+        EL["Electron Desktop & TS SDK (BBW2 / RPC)"]
+    end
+
+    subgraph L2["2. Core Node Pipeline (NodeCoordinator)"]
+        direction LR
+        MP["Mempool (Validate Tx & Nonce)"]
+        BA["BlockAssembler (Select Txs)"]
+        BP["BlockProducer (PoW / PoA)"]
+        AL["AccountLedger (Balances & Nonces)"]
+        BC["Blockchain (Fork Choice)"]
+    end
+
+    subgraph L3["3. Network, Storage, Wallet & E2EE"]
+        direction LR
+        P2P["NodeSyncManager & Dual-Stack TCP"]
+        FS["FileStorageEngine (BBDB + CRC32/FNV)"]
+        VLT["WalletVault BBW2 (Argon2id + XChaCha20-Poly1305)"]
+        SCAN["WalletBlockchainScanner (BIP-39 / SLIP-0010)"]
+        E2EE["DoubleRatchet & CAS Storage"]
+    end
+
+    CLI --> MP
+    CLI --> VLT
+    RPC --> MP
+    RPC --> BC
+    QT --> VLT
+    QT --> SCAN
+    EL --> RPC
+    EL --> VLT
+    MP --> BA --> BP --> BC
+    BC --> AL
+    BC --> FS
+    P2P <--> BC
+    SCAN --> BC
+    VLT --> SCAN
+    VLT --> MP
+    VLT --> E2EE

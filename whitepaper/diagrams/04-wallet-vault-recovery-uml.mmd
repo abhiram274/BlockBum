@@ -1,0 +1,72 @@
+classDiagram
+    direction TB
+
+    class ICryptoEngine {
+        <<interface>>
+        +hash256(data) Hash256
+        +generate_keypair() KeyPair
+        +sign(msg, sk) Signature
+        +verify(msg, sig, pk) bool
+    }
+
+    class StandardCryptoEngine {
+        +derive_keypair_from_seed(seed) KeyPair
+        +verify(msg, sig, pk) bool
+    }
+
+    class HDWallet {
+        +create_new(words, pass, out_mnemonic)
+        +restore_from_mnemonic(mnemonic, pass)
+        +derive_address(acct, chg, idx)
+        +sign_transaction(tx, addr, crypto) bool
+        +lock()
+    }
+
+    class WalletVault {
+        +create_new(path, pw, words, pass39, out_mnemonic)
+        +unlock(path, pw) WalletVault
+        +export_backup(path, export_pw) BackupVerification
+        +verify_backup(path, pw) BackupVerification
+        +restore_from_backup(...) WalletVault
+        +restore_from_mnemonic(...) WalletVault
+        +migrate_legacy_keystore(dir) size_t
+    }
+
+    class Bip39 {
+        +generate_mnemonic(words) string
+        +validate_mnemonic(phrase) Result
+        +mnemonic_to_seed(phrase, pass) bytes64
+    }
+
+    class Slip0010Ed25519 {
+        +master_from_seed(seed) ExtendedKey
+        +derive_path(seed, path) ExtendedKey
+        +derive_address(pubkey) string
+    }
+
+    class WalletBlockchainScanner {
+        +rescan(chain, wallet, opts) RescanResult
+        +rescan_vault(chain, vault, opts) RescanResult
+        +load_checkpoint(key) bool
+        +verify_against_ledger(ledger) bool
+    }
+
+    class DoubleRatchetSession {
+        +encrypt(plaintext) RatchetMessage
+        +decrypt(msg) bytes
+        +generate_x25519_keypair(sk, pk)
+    }
+
+    class ContentManager {
+        +prepare_and_store_file(...) Result
+        +retrieve_and_reassemble(cid, addr, key)
+    }
+
+    ICryptoEngine <|-- StandardCryptoEngine
+    WalletVault *-- HDWallet
+    HDWallet --> Bip39
+    HDWallet --> Slip0010Ed25519
+    WalletBlockchainScanner --> HDWallet
+    WalletBlockchainScanner --> WalletVault
+    DoubleRatchetSession ..> StandardCryptoEngine : CSPRNG and AEAD
+    ContentManager ..> StandardCryptoEngine : CSPRNG and SHA256

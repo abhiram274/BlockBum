@@ -74,6 +74,7 @@ docker compose -f docker/docker-compose.yml up --build
 
 ## Documentation
 
+* [Technical Whitepaper & Architecture Diagrams](whitepaper/README.md)
 * [Development Setup Guide](docs/SETUP.md)
 * [System Architecture](docs/ARCHITECTURE.md)
 * [Blockchain Core Specification & Protocol](docs/BLOCKCHAIN_CORE_SPECIFICATION.md)

@@ -1,0 +1,29 @@
+sequenceDiagram
+    participant W as WalletVault / HDWallet
+    participant M as Mempool
+    participant N as P2P Sync
+    participant A as BlockAssembler
+    participant P as PoW Miner
+    participant C as NodeCoordinator
+    participant L as AccountLedger
+
+    W->>W: Unlock BBW2 (Argon2id + XChaCha20-Poly1305)
+    W->>W: Derive SLIP-0010 key & set nonce = confirmed + 1
+    W->>W: Sign tx with Ed25519 (RFC 8032)
+    W->>M: submit_transaction(tx) via CLI / RPC
+    M->>M: Check bb1 address, fee, signature, nonce, balance
+    M-->>W: Accepted (tx_id)
+    C->>N: Gossip tx to peers
+
+    A->>M: Pull pending transactions
+    A->>A: Sort by CPFP fee rate & sequential nonces
+    A-->>P: BlockTemplate (coinbase + txs + merkle_root)
+    P->>P: Solve SHA-256 PoW (leading_zeros >= target_bits)
+    P->>C: submit_block(mined_block)
+
+    C->>C: Check parent hash, Merkle root, duplicate txs, PoW
+    C->>L: apply_block(mined_block)
+    L->>L: Debit sender, credit recipient, split fees 80/20
+    L-->>C: State committed
+    C->>M: Evict confirmed txs & revalidate pool
+    C->>N: Broadcast block to network
