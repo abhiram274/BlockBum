@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BlockBum Technical Whitepaper — Peer-to-Peer Digital Cash &amp; Private Communication</title>
+  <meta name="description" content="BlockBum Technical Whitepaper by Abhiram: C++20 Proof-of-Work digital cash (BUM), BIP-39 / SLIP-0010 Ed25519 HD wallets, Argon2id BBW2 vaults, Double Ratchet E2EE chat, and CAS.">
+  <link rel="icon" type="image/webp" href="./bb_coin.webp">
+  <style>
+    :root {
+      --bg: #fcfbf8;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --ink: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --accent: #c2410c;
+      --accent-dark: #9a3412;
+      --gold: #b45309;
+      --gold-soft: #fff7ed;
+      --radius: 10px;
+      --shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.65;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* Top Nav */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(252, 251, 248, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1060px;
+      margin: 0 auto;
+      padding: 12px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--ink);
+    }
+    .brand img {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+    }
+    .nav-links {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 0.93rem;
+      font-weight: 500;
+    }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--accent); text-decoration: none; }
+
+    /* Main Container */
+    .container {
+      max-width: 1060px;
+      margin: 0 auto;
+      padding: 36px 20px 64px;
+    }
+
+    /* Hero */
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-top: 4px solid var(--accent);
+      border-radius: var(--radius);
+      padding: 36px 32px;
+      box-shadow: var(--shadow);
+      margin-bottom: 32px;
+    }
+    .eyebrow {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--gold);
+      background: var(--gold-soft);
+      border: 1px solid #fed7aa;
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: clamp(1.75rem, 3.2vw, 2.45rem);
+      line-height: 1.22;
+      margin: 0 0 14px;
+      color: var(--ink);
+    }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 22px;
+      color: var(--muted);
+      font-size: 0.95rem;
+      margin-bottom: 22px;
+    }
+    .meta-row strong { color: var(--ink); }
+
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 24px;
+    }
+    .badge {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.8rem;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 10px;
+      color: #1e293b;
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 18px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      border: 1px solid transparent;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .btn:hover { text-decoration: none; }
+    .btn-primary {
+      background: var(--accent);
+      color: #ffffff;
+    }
+    .btn-primary:hover { background: var(--accent-dark); }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--ink);
+      border-color: var(--border);
+    }
+    .btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
+
+    /* Sections */
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 28px 30px;
+      box-shadow: var(--shadow);
+      margin-bottom: 26px;
+    }
+    section h2 {
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 1.45rem;
+      margin: 0 0 14px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      color: var(--ink);
+    }
+    section h3 {
+      font-size: 1.05rem;
+      margin: 20px 0 8px;
+      color: #1e293b;
+    }
+    .lead {
+      font-size: 1.03rem;
+      color: #1e293b;
+      margin: 0;
+    }
+
+    /* Rule cards */
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+      margin: 18px 0 8px;
+    }
+    .card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+    }
+    .card h4 {
+      margin: 0 0 6px;
+      font-size: 0.98rem;
+      color: var(--accent-dark);
+    }
+    .card p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    /* Diagram Tabs */
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 18px 0 14px;
+    }
+    .tab-btn {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--muted);
+      padding: 8px 14px;
+      border-radius: 7px;
+      font-weight: 600;
+      font-size: 0.88rem;
+    }
+    .tab-btn.active {
+      background: var(--gold-soft);
+      border-color: var(--accent);
+      color: var(--accent-dark);
+    }
+    .diagram-panel {
+      display: none;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #ffffff;
+      padding: 14px;
+      text-align: center;
+    }
+    .diagram-panel.active { display: block; }
+    .diagram-panel img {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+    }
+    .diagram-caption {
+      margin-top: 10px;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; margin-top: 10px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 9px 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface-alt);
+      font-weight: 600;
+      color: var(--ink);
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+      background: #f1f5f9;
+      padding: 2px 5px;
+      border-radius: 4px;
+    }
+
+    /* Footer */
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.88rem;
+      margin-top: 28px;
+    }
+
+    @media (max-width: 640px) {
+      .hero, section { padding: 22px 18px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">
+        <img src="./bb_coin.webp" alt="BlockBum Emblem">
+        <span>BlockBum Whitepaper</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#abstract">Abstract</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#specifications">Specifications</a>
+        <a href="#author">Author &amp; Code</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <div class="hero">
+      <span class="eyebrow">BlockBum Network &bull; Technical Whitepaper</span>
+      <h1>BlockBum: Peer-to-Peer Digital Cash and Private Encrypted Communication</h1>
+      <div class="meta-row">
+        <span><strong>Author:</strong> Abhiram (Founder, BlockBum Network)</span>
+        <span><strong>Paper Date:</strong> December 21, 2026</span>
+        <span><strong>License:</strong> MIT Open Source</span>
+      </div>
+      <div class="badges" aria-label="Component versions">
+        <span class="badge">Core Node: v0.1.0</span>
+        <span class="badge">Desktop Client: v0.2.0</span>
+        <span class="badge">TypeScript SDK: v1.0.0</span>
+        <span class="badge">Protocol: BBUM/1.0 &bull; RPC/2.0</span>
+        <span class="badge">Vault: BBW2 (Argon2id + XChaCha20-Poly1305)</span>
+      </div>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="./BlockBum-Technical-Whitepaper.pdf" download="BlockBum-Technical-Whitepaper.pdf">
+          Download Whitepaper PDF (402 KB)
+        </a>
+        <a class="btn btn-secondary" href="./BlockBum-Technical-Whitepaper.pdf" target="_blank" rel="noopener">
+          Read PDF in Browser
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/abhiram274/BlockBum" target="_blank" rel="noopener">
+          View GitHub Source Code
+        </a>
+      </div>
+    </div>
+
+    <section id="abstract">
+      <h2>Abstract</h2>
+      <p class="lead">
+        BlockBum is an open-source peer-to-peer digital currency (<code>BUM</code>) and encrypted communication network
+        built in C++20. Most blockchains handle payments well enough, yet still force their users back onto centralized
+        chat apps and cloud storage whenever they want to talk or share files. BlockBum brings value transfer, encrypted
+        messaging, and content-addressed file sharing together under one cryptographic identity. Every user generates a
+        single <code>BIP-39</code> mnemonic and <code>SLIP-0010</code> Ed25519 key tree (<code>bb1...</code> addresses),
+        which simultaneously powers account-based Proof-of-Work transactions, Double Ratchet end-to-end encrypted
+        messaging, and chunked Content-Addressed Storage (<code>CAS</code>).
+      </p>
+
+      <div class="grid-3">
+        <div class="card">
+          <h4>Digital Cash (BUM)</h4>
+          <p>Account-based transfers (<code>1 BUM = 1,000,000</code> atomic units), sequential nonces against replay, and a hard cap of <code>21,000,000 BUM</code>.</p>
+        </div>
+        <div class="card">
+          <h4>Private E2EE Communities</h4>
+          <p>Forward-secret <code>X25519</code> Double Ratchet messaging and encrypted local chat logs bound to the same identity root.</p>
+        </div>
+        <div class="card">
+          <h4>Trustless CAS &amp; Recovery</h4>
+          <p>Per-file random encryption with <code>cid_sha256_&lt;hash&gt;</code> chunks, plus single-phrase <code>BIP-39</code> and <code>BBW2</code> backup recovery.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <h2>System Architecture &amp; Core Models</h2>
+      <p>
+        BlockBum separates client interfaces, consensus pipelines, and encrypted persistence cleanly. Authoritative
+        ledger validation runs exclusively inside the C++20 node (<code>NodeCoordinator</code>), while miners seal
+        templates built automatically by <code>BlockAssembler</code> and state changes execute atomically inside a
+        sandboxed <code>AccountLedger</code>.
+      </p>
+
+      <div class="tabs" role="tablist" aria-label="Architecture diagrams">
+        <button class="tab-btn active" type="button" data-tab="arch">1. System Architecture</button>
+        <button class="tab-btn" type="button" data-tab="tx">2. Transaction Lifecycle</button>
+        <button class="tab-btn" type="button" data-tab="uml-core">3. Core &amp; Consensus UML</button>
+        <button class="tab-btn" type="button" data-tab="uml-wallet">4. Wallet &amp; E2EE UML</button>
+      </div>
+
+      <div class="diagram-panel active" id="tab-arch">
+        <img src="./diagrams/01-system-architecture.svg" alt="BlockBum Layered System Architecture">
+        <div class="diagram-caption">
+          Layered separation across CLI/RPC/Desktop clients, <code>NodeCoordinator</code>, P2P sync, storage, and <code>BBW2</code> vault subsystems.
+          (<a href="https://github.com/abhiram274/BlockBum/blob/main/whitepaper/diagrams/01-system-architecture.mmd" target="_blank" rel="noopener">Mermaid source</a>)
+        </div>
+      </div>
+
+      <div class="diagram-panel" id="tab-tx">
+        <img src="./diagrams/02-transaction-lifecycle.svg" alt="BlockBum Transaction Lifecycle Sequence Diagram">
+        <div class="diagram-caption">
+          End-to-end flow from <code>WalletVault</code> Ed25519 signing and <code>Mempool</code> admission to <code>BlockAssembler</code>, PoW mining, and <code>AccountLedger</code> settlement.
+          (<a href="https://github.com/abhiram274/BlockBum/blob/main/whitepaper/diagrams/02-transaction-lifecycle.mmd" target="_blank" rel="noopener">Mermaid source</a>)
+        </div>
+      </div>
+
+      <div class="diagram-panel" id="tab-uml-core">
+        <img src="./diagrams/03-core-consensus-uml.svg" alt="BlockBum Core, Consensus and Ledger UML Class Diagram">
+        <div class="diagram-caption">
+          UML class relationships across <code>Transaction</code>, <code>Block</code>, <code>NodeCoordinator</code>, <code>Mempool</code>, <code>BlockAssembler</code>, <code>AccountLedger</code>, <code>Blockchain</code>, and <code>RpcServer</code>.
+          (<a href="https://github.com/abhiram274/BlockBum/blob/main/whitepaper/diagrams/03-core-consensus-uml.mmd" target="_blank" rel="noopener">Mermaid source</a>)
+        </div>
+      </div>
+
+      <div class="diagram-panel" id="tab-uml-wallet">
+        <img src="./diagrams/04-wallet-vault-recovery-uml.svg" alt="BlockBum Wallet Vault, Recovery and E2EE UML Class Diagram">
+        <div class="diagram-caption">
+          UML class relationships for <code>WalletVault</code> (<code>BBW2</code>), <code>HDWallet</code>, <code>Bip39</code>, <code>Slip0010Ed25519</code>, <code>WalletBlockchainScanner</code>, <code>DoubleRatchetSession</code>, and <code>ContentManager</code>.
+          (<a href="https://github.com/abhiram274/BlockBum/blob/main/whitepaper/diagrams/04-wallet-vault-recovery-uml.mmd" target="_blank" rel="noopener">Mermaid source</a>)
+        </div>
+      </div>
+    </section>
+
+    <section id="specifications">
+      <h2>Technical Specifications</h2>
+
+      <h3>Monetary Policy &amp; Consensus Parameters</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Parameter</th>
+              <th>Specification</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Mainnet Consensus</strong></td>
+              <td><code>PoWConsensusEngine</code> (SHA-256 header target)</td>
+              <td>Timestamp bound <code>parent &le; t &le; now + 7200s</code>; max reorg depth <code>100</code></td>
+            </tr>
+            <tr>
+              <td><strong>DevNet Consensus</strong></td>
+              <td><code>PoAConsensusEngine</code> (Round-robin proposers)</td>
+              <td>Validator Ed25519 signature bound to <code>BBUM_POA:&lt;previous_hash&gt;</code></td>
+            </tr>
+            <tr>
+              <td><strong>Hard Supply Cap</strong></td>
+              <td><code>21,000,000 BUM</code> (<code>21,000,000,000,000</code> atomic)</td>
+              <td>6 decimal places (<code>1 BUM = 1,000,000</code> atomic units)</td>
+            </tr>
+            <tr>
+              <td><strong>Block Subsidy &amp; Halving</strong></td>
+              <td><code>50.0 BUM</code> initial; halves every <code>210,000</code> blocks</td>
+              <td><code>floor(50 &times; 10^6 / 2^floor(H / 210000))</code></td>
+            </tr>
+            <tr>
+              <td><strong>Minimum Fee &amp; Split</strong></td>
+              <td><code>max(1,000, 10 * tx_bytes)</code> &bull; 80% / 20% split</td>
+              <td>80% Proposer / 20% Community Treasury (<code>bb1communitytreasury0000000000000000000000</code>)</td>
+            </tr>
+            <tr>
+              <td><strong>Block Limits</strong></td>
+              <td><code>1,000,000</code> bytes / <code>2,000</code> transactions</td>
+              <td>Duplicate-tx &amp; Merkle malleability checks enforced</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Cryptography, Identity &amp; Protocol Versions</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Subsystem</th>
+              <th>Standard / Construction</th>
+              <th>Version / Format</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Digital Signatures</strong></td>
+              <td>Ed25519 (RFC 8032 canonical check + low-order torsion guard)</td>
+              <td><code>bb1</code> + first 40 hex chars of public key</td>
+            </tr>
+            <tr>
+              <td><strong>HD Key Derivation</strong></td>
+              <td><code>BIP-39</code> (12/24 words, PBKDF2-HMAC-SHA512) + <code>SLIP-0010</code> Ed25519</td>
+              <td><code>m/44'/8888'/account'/change'/index'</code></td>
+            </tr>
+            <tr>
+              <td><strong>Encrypted Vault &amp; Backups</strong></td>
+              <td><code>Argon2id</code> (64 MiB, 3 passes, 1 lane) + <code>XChaCha20-Poly1305</code></td>
+              <td><code>BBW2</code> format <code>v1</code> (portable <code>.bbwallet</code>)</td>
+            </tr>
+            <tr>
+              <td><strong>E2EE Messaging &amp; CAS</strong></td>
+              <td><code>X25519</code> Double Ratchet + Poly1305 AEAD &bull; SHA-256 chunks</td>
+              <td><code>BHS2</code> history framing &bull; <code>cid_sha256_&lt;hash&gt;</code></td>
+            </tr>
+            <tr>
+              <td><strong>Node &amp; RPC Protocols</strong></td>
+              <td>Dual-stack TCP P2P &amp; loopback JSON-RPC 2.0 / REST</td>
+              <td><code>BBUM/1.0</code> (<code>0x4D554242</code>) &bull; <code>RPC/2.0</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="author">
+      <h2>Author Information &amp; Source Code</h2>
+      <p>
+        <strong>Author &amp; Founder:</strong> Abhiram (BlockBum Network)<br>
+        <strong>Repository:</strong> <a href="https://github.com/abhiram274/BlockBum" target="_blank" rel="noopener">github.com/abhiram274/BlockBum</a><br>
+        <strong>Whitepaper Folder:</strong> <a href="https://github.com/abhiram274/BlockBum/tree/main/whitepaper" target="_blank" rel="noopener">github.com/abhiram274/BlockBum/tree/main/whitepaper</a><br>
+        <strong>Protocol v1 Spec:</strong> <a href="https://github.com/abhiram274/BlockBum/tree/main/docs/protocol/v1" target="_blank" rel="noopener">docs/protocol/v1/</a> &bull;
+        <strong>Security Audit:</strong> <a href="https://github.com/abhiram274/BlockBum/blob/main/docs/MAINNET_SECURITY_AUDIT_REPORT.md" target="_blank" rel="noopener">docs/MAINNET_SECURITY_AUDIT_REPORT.md</a> &bull;
+        <strong>Version Manifest:</strong> <a href="https://github.com/abhiram274/BlockBum/blob/main/whitepaper/VERSION.md" target="_blank" rel="noopener">whitepaper/VERSION.md</a>
+      </p>
+    </section>
+
+    <footer>
+      BlockBum Network &bull; Open-Source MIT License &bull; C++20 Reference Implementation
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var buttons = document.querySelectorAll('.tab-btn');
+      var panels = document.querySelectorAll('.diagram-panel');
+      buttons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var target = 'tab-' + btn.getAttribute('data-tab');
+          buttons.forEach(function (b) { b.classList.remove('active'); });
+          panels.forEach(function (p) { p.classList.remove('active'); });
+          btn.classList.add('active');
+          var el = document.getElementById(target);
+          if (el) el.classList.add('active');
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
